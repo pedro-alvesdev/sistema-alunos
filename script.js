@@ -20,6 +20,7 @@ let isUploadCardVisible = false;
 let isFetecActive = localStorage.getItem('isFetecActive') === null ? true : localStorage.getItem('isFetecActive') === 'true';
 let currentLab = 'maker';
 let allAssignments = [];
+let assignmentsMap = new Map();
 let allProjects = [];
 let allStages = [];
 let selectedAdminProjectId = null;
@@ -27,6 +28,7 @@ let allProgress = [];
 let allEvents = [];
 let allSchedules = [];
 let allClassLogs = [];
+let visibleStudentsLimit = 100;
 
 const defaultConfig = {
   page_title: "Laboratório Maker",
@@ -41,87 +43,96 @@ const defaultConfig = {
 };
 
 // =====================================================================
-// 2. CARREGAMENTO DE DADOS (SUPABASE)
+// 2. CARREGAMENTO PARALELO E ÍNDICE EM MEMÓRIA (SUPABASE)
 // =====================================================================
+function rebuildAssignmentsMap() {
+  assignmentsMap.clear();
+  for (const a of allAssignments) {
+    const key = `${String(a.disciplina).toLowerCase()}|${String(a.ra_aluno).trim()}`;
+    assignmentsMap.set(key, a);
+  }
+}
+
+function getStudentAssignment(ra) {
+  if (!ra) return { lado: null, grupo: null };
+  const key = `${String(currentLab).toLowerCase()}|${String(ra).trim()}`;
+  return assignmentsMap.get(key) || { lado: null, grupo: null };
+}
+
+async function fetchTablePaginated(table, columns = '*', pageSize = 1000) {
+  const { data: firstPage, count, error } = await _supabase
+    .from(table)
+    .select(columns, { count: 'exact' })
+    .range(0, pageSize - 1);
+
+  if (error) throw error;
+  if (!count || count <= pageSize) return firstPage || [];
+
+  const totalPages = Math.ceil(count / pageSize);
+  const requests = [];
+
+  for (let p = 1; p < totalPages; p++) {
+    requests.push(
+      _supabase
+        .from(table)
+        .select(columns)
+        .range(p * pageSize, (p + 1) * pageSize - 1)
+    );
+  }
+
+  const responses = await Promise.all(requests);
+  let allRows = firstPage || [];
+
+  for (const res of responses) {
+    if (res.error) throw res.error;
+    if (res.data) allRows = allRows.concat(res.data);
+  }
+
+  return allRows;
+}
+
 async function refreshData() {
   showLoading("Sincronizando Banco de Dados...");
   const progressEl = document.getElementById('loader-progress');
 
   try {
-    // 1. Vínculos (lab_assignments) com paginação
-    progressEl.innerText = "Buscando grupos e lados...";
-    let allFetchedAssignments = [];
-    let pageAssign = 0;
-    const pageSizeAssign = 1000;
-    let lastAssignCount = 0;
-
-    do {
-      const { data: assignData, error: assignError } = await _supabase
-        .from('lab_assignments')
-        .select('*')
-        .range(pageAssign * pageSizeAssign, (pageAssign + 1) * pageSizeAssign - 1);
-
-      if (assignError) throw assignError;
-
-      allFetchedAssignments = allFetchedAssignments.concat(assignData);
-      lastAssignCount = assignData.length;
-      pageAssign++;
-    } while (lastAssignCount === pageSizeAssign);
-
-    allAssignments = allFetchedAssignments;
-
-    // 2. Alunos (students) com paginação
-    let allFetchedStudents = [];
-    let page = 0;
-    const pageSize = 1000;
-    let lastCount = 0;
-
-    do {
-      const { data, error } = await _supabase
-        .from('students')
-        .select('*')
-        .range(page * pageSize, (page + 1) * pageSize - 1);
-
-      if (error) throw error;
-      allFetchedStudents = allFetchedStudents.concat(data);
-      lastCount = data.length;
-      page++;
-      progressEl.innerText = `Alunos carregados: ${allFetchedStudents.length}`;
-    } while (lastCount === pageSize);
-
-    allStudents = allFetchedStudents;
-
-    // 3. Frequência
+    if (progressEl) progressEl.innerText = "Carregando dados em paralelo...";
     const dKey = selectedDate.toISOString().split('T')[0];
-    const { data: attData } = await _supabase
-      .from('attendance')
-      .select('*')
-      .eq('data_presenca', dKey);
-    allAttendances = attData || [];
 
-    // 4. Projetos, etapas e progresso
-    progressEl.innerText = "Carregando projetos estruturais...";
-    const { data: projData } = await _supabase.from('projetos').select('*');
-    allProjects = projData || [];
+    const [
+      assignments,
+      students,
+      attRes,
+      projRes,
+      stageRes,
+      progRes,
+      evRes,
+      schRes,
+      logRes
+    ] = await Promise.all([
+      fetchTablePaginated('lab_assignments', 'ra_aluno, disciplina, lado, grupo'),
+      fetchTablePaginated('students', 'id, ra, nome_aluno, sede, serie, nome_turma, parte_sala, grupo'),
+      _supabase.from('attendance').select('*').eq('data_presenca', dKey),
+      _supabase.from('projetos').select('*'),
+      _supabase.from('etapas_projeto').select('*'),
+      _supabase.from('progresso_equipes').select('*'),
+      _supabase.from('calendario_eventos').select('*'),
+      _supabase.from('horario_aulas').select('*'),
+      _supabase.from('registro_diario_aulas').select('*')
+    ]);
 
-    const { data: stageData } = await _supabase.from('etapas_projeto').select('*');
-    allStages = stageData || [];
+    allAssignments = assignments;
+    rebuildAssignmentsMap();
 
-    const { data: progData } = await _supabase.from('progresso_equipes').select('*');
-    allProgress = progData || [];
+    allStudents = students;
+    allAttendances = attRes.data || [];
+    allProjects = projRes.data || [];
+    allStages = stageRes.data || [];
+    allProgress = progRes.data || [];
+    allEvents = evRes.data || [];
+    allSchedules = schRes.data || [];
+    allClassLogs = logRes.data || [];
 
-    // 5. Calendário e logs de aulas
-    progressEl.innerText = "Carregando agenda de aulas...";
-    const { data: evData } = await _supabase.from('calendario_eventos').select('*');
-    allEvents = evData || [];
-
-    const { data: schData } = await _supabase.from('horario_aulas').select('*');
-    allSchedules = schData || [];
-
-    const { data: logData } = await _supabase.from('registro_diario_aulas').select('*');
-    allClassLogs = logData || [];
-
-    // 6. Atualização da interface ativa
     if (currentScreen === 'management') applyFilters();
     else if (currentScreen === 'attendance') applyAttendanceFilters();
     else if (currentScreen === 'evaluation') applyEvalList();
@@ -131,7 +142,7 @@ async function refreshData() {
     console.error("Erro crítico:", err);
     showToast("Falha na sincronização", "error");
   } finally {
-    setTimeout(() => hideLoading(), 500);
+    hideLoading();
   }
 }
 
@@ -210,7 +221,8 @@ function showLoginScreen() {
 function showLoading(msg = "Sincronizando Laboratório...") {
   const overlay = document.getElementById('loading-overlay');
   if (!overlay) return;
-  document.getElementById('loader-progress').innerText = msg;
+  const progressEl = document.getElementById('loader-progress');
+  if (progressEl) progressEl.innerText = msg;
 
   overlay.style.display = "flex";
   overlay.classList.remove('hidden');
@@ -225,7 +237,7 @@ function hideLoading() {
   setTimeout(() => {
     overlay.classList.add('hidden');
     overlay.style.display = "none";
-  }, 500);
+  }, 200);
 }
 
 async function startPublicEvaluation() {
@@ -245,7 +257,7 @@ async function startPublicEvaluation() {
 
 function renderNavigationHeader() {
   const config = defaultConfig;
-  const isAdmin = isAuthenticated === true && currentUser.includes('admin');
+  const isAdmin = isAuthenticated === true && currentUser && currentUser.includes('admin');
 
   return `
     <header class="mb-8">
@@ -272,15 +284,6 @@ function renderNavigationHeader() {
     </header>`;
 }
 
-function getStudentAssignment(ra) {
-  if (!ra) return { lado: null, grupo: null };
-
-  return allAssignments.find(a =>
-    String(a.ra_aluno).trim() === String(ra).trim() &&
-    String(a.disciplina).toLowerCase() === String(currentLab).toLowerCase()
-  ) || { lado: null, grupo: null };
-}
-
 function switchScreen(s) {
   currentScreen = s;
   document.getElementById('app').innerHTML = '';
@@ -302,7 +305,14 @@ function handleLogout() {
 
   allStudents = [];
   allAssignments = [];
+  assignmentsMap.clear();
   allAttendances = [];
+  allProjects = [];
+  allStages = [];
+  allProgress = [];
+  allEvents = [];
+  allSchedules = [];
+  allClassLogs = [];
 
   showToast("Sessão encerrada com sucesso", "info");
   showLoginScreen();
@@ -360,7 +370,7 @@ function renderManagementScreen() {
     ${renderModals()}`;
 
   updateFilterOptions('management');
-  renderStudentList();
+  applyFilters();
 }
 
 function renderFilterSelects(context) {
@@ -539,6 +549,8 @@ function renderModals() {
 }
 
 function applyFilters() {
+  visibleStudentsLimit = 100;
+
   const sede = document.getElementById('filter-sede')?.value || 'todos';
   const serie = document.getElementById('filter-serie')?.value || 'todos';
   const turma = document.getElementById('filter-turno')?.value || 'todos';
@@ -614,12 +626,21 @@ function clearFilters() {
   showToast("Filtros limpos", "success");
 }
 
+function loadMoreStudents() {
+  visibleStudentsLimit += 100;
+  renderStudentList();
+}
+
 function renderStudentList() {
   const cont = document.getElementById('student-list');
   const count = document.getElementById('student-count');
   if (!cont) return;
 
   count.innerText = filteredStudents.length;
+
+  const sorted = [...filteredStudents].sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno));
+  const visible = sorted.slice(0, visibleStudentsLimit);
+  const remaining = sorted.length - visible.length;
 
   cont.innerHTML = `
     <table class="w-full text-white">
@@ -633,36 +654,40 @@ function renderStudentList() {
         </tr>
       </thead>
       <tbody>
-        ${filteredStudents
-          .sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno))
-          .map((s, index) => {
-            const assign = getStudentAssignment(s.ra);
-            return `
-              <tr class="border-b border-slate-700 hover:bg-slate-700/30">
-                <td class="p-3 text-slate-500 font-mono text-sm">${index + 1}</td>
-                <td class="p-3">
-                  <p class="font-medium">${s.nome_aluno}</p>
-                  <p class="text-[10px] text-slate-500 uppercase">${s.sede}</p>
-                </td>
-                <td class="p-3 text-sm">${s.nome_turma}</td>
-                <td class="p-3 text-sm">
-                  <span class="px-2 py-1 rounded ${assign.lado ? 'bg-blue-900/40 text-blue-400' : 'text-slate-600'}">
-                    ${assign.lado || '-'}
-                  </span>
-                  <span class="ml-1 font-bold ${assign.grupo ? 'text-emerald-400' : 'text-slate-600'}">
-                    ${assign.grupo ? 'G' + assign.grupo : ''}
-                  </span>
-                </td>
-                <td class="p-3 text-center">
-                  <button onclick="openEditModal('${s.ra}')" title="Editar" class="text-blue-400 hover:text-blue-300 mr-3 transition-colors">✏️</button>
-                  ${currentLab === 'maker'
-                    ? `<button onclick="deleteStudent('${s.id}')" title="Excluir" class="text-red-400 hover:text-red-300 transition-colors">🗑️</button>`
-                    : '<span title="Apenas Admin Maker pode excluir" class="opacity-20 grayscale cursor-not-allowed">🗑️</span>'}
-                </td>
-              </tr>`;
-          }).join('')}
+        ${visible.map((s, index) => {
+          const assign = getStudentAssignment(s.ra);
+          return `
+            <tr class="border-b border-slate-700 hover:bg-slate-700/30">
+              <td class="p-3 text-slate-500 font-mono text-sm">${index + 1}</td>
+              <td class="p-3">
+                <p class="font-medium">${s.nome_aluno}</p>
+                <p class="text-[10px] text-slate-500 uppercase">${s.sede}</p>
+              </td>
+              <td class="p-3 text-sm">${s.nome_turma}</td>
+              <td class="p-3 text-sm">
+                <span class="px-2 py-1 rounded ${assign.lado ? 'bg-blue-900/40 text-blue-400' : 'text-slate-600'}">
+                  ${assign.lado || '-'}
+                </span>
+                <span class="ml-1 font-bold ${assign.grupo ? 'text-emerald-400' : 'text-slate-600'}">
+                  ${assign.grupo ? 'G' + assign.grupo : ''}
+                </span>
+              </td>
+              <td class="p-3 text-center">
+                <button onclick="openEditModal('${s.ra}')" title="Editar" class="text-blue-400 hover:text-blue-300 mr-3 transition-colors">✏️</button>
+                ${currentLab === 'maker'
+                  ? `<button onclick="deleteStudent('${s.id}')" title="Excluir" class="text-red-400 hover:text-red-300 transition-colors">🗑️</button>`
+                  : '<span title="Apenas Admin Maker pode excluir" class="opacity-20 grayscale cursor-not-allowed">🗑️</span>'}
+              </td>
+            </tr>`;
+        }).join('')}
       </tbody>
-    </table>`;
+    </table>
+    ${remaining > 0 ? `
+      <div class="text-center mt-4">
+        <button onclick="loadMoreStudents()" class="bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold px-6 py-3 rounded-lg transition-all">
+          Carregar mais alunos (${remaining} restantes)
+        </button>
+      </div>` : ''}`;
 }
 
 function populateModalDropdowns(studentData = null) {
@@ -685,9 +710,7 @@ function openEditModal(ra) {
   const s = allStudents.find(x => x.ra === ra);
   if (!s) return showToast("Aluno não encontrado", "error");
 
-  const assign = allAssignments.find(a =>
-    a.ra_aluno === ra && a.disciplina === currentLab
-  ) || { lado: null, grupo: null };
+  const assign = getStudentAssignment(ra);
 
   document.getElementById('modal-title').innerText = `Editar Aluno (${currentLab.toUpperCase()})`;
   populateModalDropdowns(s);
@@ -944,10 +967,7 @@ function toggleFetecSystem(active) {
   isFetecActive = active;
   localStorage.setItem('isFetecActive', active);
   showToast(active ? "Sistema FETEC Ativado" : "Sistema FETEC Ocultado", "info");
-
-  setTimeout(() => {
-    location.reload();
-  }, 500);
+  renderManagementScreen();
 }
 
 async function handleExcelUpload() {
@@ -1050,7 +1070,13 @@ async function updateDateFromPicker(val) {
     selectedDate = new Date(ano, mes - 1, dia, 12, 0, 0);
 
     showToast("Carregando data...", "info");
-    await refreshData();
+    const dKey = selectedDate.toISOString().split('T')[0];
+    const { data: attData } = await _supabase
+      .from('attendance')
+      .select('*')
+      .eq('data_presenca', dKey);
+    allAttendances = attData || [];
+
     renderAttendanceScreen();
   }
 }
@@ -1391,10 +1417,7 @@ function applyEvalList() {
   const listaBase = allStudents.filter(s => s.sede === sede && s.serie === serie && s.nome_turma === turma);
 
   const listaComVinculo = listaBase.map(aluno => {
-    const vinculo = allAssignments.find(a =>
-      a.ra_aluno === aluno.ra && a.disciplina === currentLab
-    ) || { lado: null, grupo: null };
-
+    const vinculo = getStudentAssignment(aluno.ra);
     return { ...aluno, currentLado: vinculo.lado, currentGrupo: vinculo.grupo };
   });
 
