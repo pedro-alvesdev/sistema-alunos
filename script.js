@@ -11,14 +11,14 @@ let filteredStudents = [];
 let filteredAttendances = [];
 let editingStudent = null;
 let isAuthenticated = false;
-let currentUser = 'admin';
+let currentUser = null;
 let currentScreen = 'management';
-let selectedDate = new Date(new Date().setHours(0, 0, 0, 0));
+let selectedDate = new Date(new Date().setHours(12, 0, 0, 0));
 let selectedStudentsForAssign = new Set();
 let importErrors = [];
 let isUploadCardVisible = false;
 let isFetecActive = localStorage.getItem('isFetecActive') === null ? true : localStorage.getItem('isFetecActive') === 'true';
-let currentLab = 'maker';
+let currentLab = 'steam';
 let allAssignments = [];
 let assignmentsMap = new Map();
 let allProjects = [];
@@ -31,7 +31,7 @@ let allClassLogs = [];
 let visibleStudentsLimit = 100;
 
 const defaultConfig = {
-  page_title: "Laboratório Maker",
+  page_title: "Laboratório STEAM",
   filter_title: "Filtros",
   student_list_title: "Lista de Alunos",
   background_color: "#0f172a",
@@ -42,8 +42,18 @@ const defaultConfig = {
   font_size: 16
 };
 
+function getLabLabel(lab = currentLab) {
+  return lab === 'steam' ? 'STEAM' : 'CIÊNCIAS';
+}
+
+function getLocalDateKey(date = new Date()) {
+  return date.getFullYear() + '-' +
+    String(date.getMonth() + 1).padStart(2, '0') + '-' +
+    String(date.getDate()).padStart(2, '0');
+}
+
 // =====================================================================
-// 2. CARREGAMENTO PARALELO E ÍNDICE EM MEMÓRIA (SUPABASE)
+// 2. ÍNDICE EM MEMÓRIA E CARREGAMENTO PARALELO (SUPABASE)
 // =====================================================================
 function rebuildAssignmentsMap() {
   assignmentsMap.clear();
@@ -97,8 +107,9 @@ async function refreshData() {
 
   try {
     if (progressEl) progressEl.innerText = "Carregando dados em paralelo...";
-    const isAdmin = currentUser && currentUser.includes('admin');
+    const isAdmin = Boolean(currentUser && currentUser.includes('admin'));
 
+    // Avaliadores da FETEC baixam apenas alunos e vínculos (mais rápido no celular)
     if (!isAdmin) {
       const [assignments, students] = await Promise.all([
         fetchTablePaginated('lab_assignments', 'ra_aluno, disciplina, lado, grupo'),
@@ -114,7 +125,7 @@ async function refreshData() {
       return;
     }
 
-    const dKey = selectedDate.toISOString().split('T')[0];
+    const dKey = getLocalDateKey(selectedDate);
 
     const [
       assignments,
@@ -153,6 +164,8 @@ async function refreshData() {
     if (currentScreen === 'management') applyFilters();
     else if (currentScreen === 'attendance') applyAttendanceFilters();
     else if (currentScreen === 'evaluation') applyEvalList();
+    else if (currentScreen === 'tracking') applyTrackingList();
+    else if (currentScreen === 'results') generateRanking();
 
     showToast("Sincronização concluída!", "success");
   } catch (err) {
@@ -164,7 +177,7 @@ async function refreshData() {
 }
 
 // =====================================================================
-// 3. LOGIN, NAVEGAÇÃO E LOADING
+// 3. LOGIN (SUPABASE AUTH), SESSÃO, NAVEGAÇÃO E LOADING
 // =====================================================================
 function showLoginScreen() {
   const config = defaultConfig;
@@ -175,17 +188,17 @@ function showLoginScreen() {
     <div class="w-full h-full flex items-center justify-center p-4">
       <div class="rounded-2xl shadow-2xl p-8 max-w-md w-full" style="background-color: ${config.card_color}">
         <div class="text-center mb-8">
-          <h1 class="font-bold mb-2 text-white text-2xl">Laboratório Maker</h1>
+          <h1 class="font-bold mb-2 text-white text-2xl">${config.page_title}</h1>
           <p class="text-sm text-slate-400">Portal de Avaliação e Gestão</p>
         </div>
 
         <form id="login-form" class="space-y-4 mb-8">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <label class="text-xs text-slate-500 uppercase font-bold">Administração</label>
             <div class="flex bg-slate-900 p-1 rounded-lg border border-slate-700 text-[10px] font-bold">
               <label class="cursor-pointer">
-                <input type="radio" name="admin-lab" value="maker" checked class="hidden peer">
-                <span class="px-2.5 py-1 rounded block text-slate-400 peer-checked:bg-blue-600 peer-checked:text-white transition-all">🛠️ Maker</span>
+                <input type="radio" name="admin-lab" value="steam" checked class="hidden peer">
+                <span class="px-2.5 py-1 rounded block text-slate-400 peer-checked:bg-blue-600 peer-checked:text-white transition-all">🛠️ STEAM</span>
               </label>
               <label class="cursor-pointer">
                 <input type="radio" name="admin-lab" value="ciencias" class="hidden peer">
@@ -194,7 +207,7 @@ function showLoginScreen() {
             </div>
           </div>
           <input type="password" id="access-code" required minlength="6"
-            class="w-full p-4 border-2 border-slate-700 bg-slate-900 rounded-lg text-center text-2xl tracking-widest font-mono text-white"
+            class="w-full p-4 border-2 border-slate-700 bg-slate-900 rounded-lg text-center text-2xl tracking-widest font-mono text-white focus:border-blue-500 outline-none"
             placeholder="••••••">
           <button type="submit" class="w-full py-4 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-all">
             🔓 Acessar Gestão
@@ -220,26 +233,32 @@ function showLoginScreen() {
       </div>
     </div>`;
 
-  // Login Administrador
+  // Login Administrador (STEAM ou Ciências)
   document.getElementById('login-form').onsubmit = async (e) => {
     e.preventDefault();
     const code = document.getElementById('access-code').value.trim();
     const selectedLab = document.querySelector('input[name="admin-lab"]:checked').value;
-    const email = selectedLab === 'maker' ? 'maker@lab.local' : 'ciencias@lab.local';
+    const email = selectedLab === 'steam' ? 'steam@lab.local' : 'ciencias@lab.local';
 
     showLoading("Validando acesso...");
-    const { data, error } = await _supabase.auth.signInWithPassword({ email, password: code });
+    try {
+      const { data, error } = await _supabase.auth.signInWithPassword({ email, password: code });
 
-    if (error || !data.session) {
+      if (error || !data.session) {
+        hideLoading();
+        showToast("Código inválido!", "error");
+        return;
+      }
+
+      aplicarSessaoUsuario(data.session.user.email);
+      showToast(`Bem-vindo! Modo: ${getLabLabel()}`, "success");
+      await refreshData();
+      switchScreen('management');
+    } catch (err) {
       hideLoading();
-      showToast("Código inválido!", "error");
-      return;
+      console.error("Erro no login:", err);
+      showToast("Erro ao validar acesso", "error");
     }
-
-    aplicarSessaoUsuario(data.session.user.email);
-    showToast(`Bem-vindo! Modo: ${currentLab.toUpperCase()}`, "success");
-    await refreshData();
-    switchScreen('management');
   };
 
   // Login Avaliador FETEC (código único do dia)
@@ -250,35 +269,41 @@ function showLoginScreen() {
       const code = document.getElementById('fetec-code').value.trim();
 
       showLoading("Validando código FETEC...");
-      const { data, error } = await _supabase.auth.signInWithPassword({
-        email: 'fetec@lab.local',
-        password: code
-      });
+      try {
+        const { data, error } = await _supabase.auth.signInWithPassword({
+          email: 'fetec@lab.local',
+          password: code
+        });
 
-      if (error || !data.session) {
+        if (error || !data.session) {
+          hideLoading();
+          showToast("Código da FETEC inválido!", "error");
+          return;
+        }
+
+        aplicarSessaoUsuario(data.session.user.email);
+        showToast("Acesso de Avaliação FETEC liberado!", "success");
+        await refreshData();
+        renderEvaluationScreen();
+      } catch (err) {
         hideLoading();
-        showToast("Código da FETEC inválido!", "error");
-        return;
+        console.error("Erro no login FETEC:", err);
+        showToast("Erro ao validar código FETEC", "error");
       }
-
-      aplicarSessaoUsuario(data.session.user.email);
-      showToast("Acesso de Avaliação FETEC liberado!", "success");
-      await refreshData();
-      renderEvaluationScreen();
     };
   }
 }
 
 function aplicarSessaoUsuario(email) {
   isAuthenticated = true;
-  if (email === 'maker@lab.local') {
-    currentLab = 'maker';
-    currentUser = 'admin_maker';
+  if (email === 'steam@lab.local') {
+    currentLab = 'steam';
+    currentUser = 'admin_steam';
   } else if (email === 'ciencias@lab.local') {
     currentLab = 'ciencias';
     currentUser = 'admin_ciencias';
   } else {
-    currentLab = 'maker';
+    currentLab = 'steam';
     currentUser = 'avaliador_fetec_full';
   }
 }
@@ -305,18 +330,16 @@ function hideLoading() {
   }, 200);
 }
 
-
-
 function renderNavigationHeader() {
   const config = defaultConfig;
-  const isAdmin = isAuthenticated === true && currentUser && currentUser.includes('admin');
+  const isAdmin = isAuthenticated === true && Boolean(currentUser && currentUser.includes('admin'));
 
   return `
     <header class="mb-8">
       <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6">
         <div>
           <h1 class="font-bold text-white text-3xl">${config.page_title}</h1>
-          <p class="text-emerald-400 text-xs font-bold uppercase tracking-wider">${isAdmin ? 'Modo Administrador' : 'Módulo de Avaliação FETEC'}</p>
+          <p class="text-emerald-400 text-xs font-bold uppercase tracking-wider">${isAdmin ? `Modo Administrador • ${getLabLabel()}` : 'Módulo de Avaliação FETEC'}</p>
         </div>
         <button onclick="handleLogout()" class="px-4 py-2 rounded-lg font-semibold text-white bg-slate-700 hover:bg-slate-600 border border-slate-600">🚪 Sair / Voltar</button>
       </div>
@@ -337,6 +360,12 @@ function renderNavigationHeader() {
 }
 
 function switchScreen(s) {
+  const isAdmin = isAuthenticated === true && Boolean(currentUser && currentUser.includes('admin'));
+  if (!isAdmin && s !== 'evaluation') {
+    renderEvaluationScreen();
+    return;
+  }
+
   currentScreen = s;
   document.getElementById('app').innerHTML = '';
 
@@ -348,13 +377,18 @@ function switchScreen(s) {
 }
 
 async function handleLogout() {
-  await _supabase.auth.signOut();
+  try {
+    await _supabase.auth.signOut();
+  } catch (err) {
+    console.error("Erro ao encerrar sessão:", err);
+  }
   sessionStorage.clear();
 
   isAuthenticated = false;
   currentUser = null;
-  currentLab = 'maker';
+  currentLab = 'steam';
   currentScreen = 'login';
+  visibleStudentsLimit = 100;
 
   allStudents = [];
   allAssignments = [];
@@ -377,9 +411,9 @@ async function handleLogout() {
 function renderManagementScreen() {
   const config = defaultConfig;
   const app = document.getElementById('app');
-  const isMaker = currentLab === 'maker';
+  const isSteam = currentLab === 'steam';
 
-  app.style.background = isMaker
+  app.style.background = isSteam
     ? `linear-gradient(135deg, ${config.background_color}, #1e293b)`
     : `linear-gradient(135deg, #0c4a6e, #0f172a)`;
 
@@ -388,7 +422,7 @@ function renderManagementScreen() {
       <div class="max-w-7xl mx-auto">
         ${renderNavigationHeader()}
         <div class="flex justify-end mb-4 no-print">
-          ${isMaker ? `
+          ${isSteam ? `
             <div class="bg-slate-800/50 p-2 rounded-lg border border-slate-700 flex items-center gap-3 shadow-lg">
               <span class="text-[10px] uppercase font-bold text-slate-400">Módulo FETEC</span>
               <label class="switch scale-75">
@@ -404,15 +438,15 @@ function renderManagementScreen() {
           <input type="text" id="search-nome" oninput="applyFilters()" placeholder="🔎 Buscar por Nome..." class="w-full p-3 rounded-lg bg-slate-900 border border-slate-600 text-white">
         </div>
         <div class="rounded-xl shadow-lg p-6" style="background-color: ${config.card_color}">
-          <div class="flex justify-between items-center mb-6">
-            <h2 class="font-semibold text-white text-xl uppercase">👥 Lista ${currentLab} (<span id="student-count">0</span>)</h2>
+          <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-6">
+            <h2 class="font-semibold text-white text-xl uppercase">👥 Lista ${getLabLabel()} (<span id="student-count">0</span>)</h2>
             <div class="flex flex-wrap gap-2">
               <button onclick="openCalendarManagementModal()" class="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-lg text-sm transition-all shadow-lg">📅 Calendário</button>
               <button onclick="exportStudentListToExcel()" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all">📊 Exportar</button>
-              <button onclick="openAssignRoomModal()" class="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium">🏫 Atribuir</button>
-              ${isMaker ? `
+              <button onclick="openAssignRoomModal()" class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all">🏫 Atribuir</button>
+              ${isSteam ? `
                 <button onclick="openAdminProjectsModal()" class="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded-lg text-sm transition-all shadow-lg">⚙️ Projetos</button>
-                <button onclick="openAddModal()" class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm">➕ Aluno</button>
+                <button onclick="openAddModal()" class="bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-sm transition-all">➕ Aluno</button>
               ` : ''}
             </div>
           </div>
@@ -465,8 +499,8 @@ function renderModals() {
           <div><label class="text-xs">Lado (A/B)</label><select id="m-parte" class="w-full p-2 bg-slate-900 rounded border border-slate-600"><option value="">Nenhum</option><option value="A">A</option><option value="B">B</option></select></div>
           <div><label class="text-xs">Grupo</label><input id="m-grupo" type="number" class="w-full p-2 bg-slate-900 rounded border border-slate-600"></div>
           <div class="col-span-2 flex gap-2 mt-4">
-            <button type="submit" class="flex-1 bg-blue-600 py-3 rounded-lg font-bold">SALVAR</button>
-            <button type="button" onclick="closeStudentModal()" class="flex-1 bg-slate-700 py-3 rounded-lg">CANCELAR</button>
+            <button type="submit" class="flex-1 bg-blue-600 hover:bg-blue-500 py-3 rounded-lg font-bold transition-all">SALVAR</button>
+            <button type="button" onclick="closeStudentModal()" class="flex-1 bg-slate-700 hover:bg-slate-600 py-3 rounded-lg transition-all">CANCELAR</button>
           </div>
         </form>
       </div>
@@ -476,24 +510,24 @@ function renderModals() {
     <div id="assign-room-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80">
       <div class="bg-slate-800 p-6 rounded-2xl w-full max-w-4xl border border-slate-600 max-h-[90vh] overflow-y-auto">
         <h3 class="text-white text-2xl font-bold mb-4">🏫 Atribuição em Massa</h3>
-        <div id="assign-list" class="space-y-2 mb-6 max-h-60 overflow-y-auto p-2 bg-slate-900 rounded"></div>
+        <div id="assign-list" class="space-y-2 mb-6 max-h-60 overflow-y-auto p-2 bg-slate-900 rounded custom-scrollbar"></div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-700/30 p-4 rounded-xl">
           <div>
             <p class="text-white text-sm mb-2">Definir Lado:</p>
             <div class="flex gap-2">
-              <button onclick="massAssign('parte_sala', 'A')" class="flex-1 bg-blue-600 text-white py-2 rounded">Lado A</button>
-              <button onclick="massAssign('parte_sala', 'B')" class="flex-1 bg-blue-600 text-white py-2 rounded">Lado B</button>
+              <button onclick="massAssign('parte_sala', 'A')" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white py-2 rounded transition-all">Lado A</button>
+              <button onclick="massAssign('parte_sala', 'B')" class="flex-1 bg-blue-600 hover:bg-blue-500 text-white py-2 rounded transition-all">Lado B</button>
             </div>
           </div>
           <div>
             <p class="text-white text-sm mb-2">Definir Grupo:</p>
             <div class="flex gap-2">
               <input id="mass-group-val" type="number" class="w-20 p-2 bg-slate-900 text-white rounded" placeholder="Ex: 1">
-              <button onclick="massAssign('grupo', document.getElementById('mass-group-val').value)" class="flex-1 bg-green-600 text-white py-2 rounded">Atribuir Grupo</button>
+              <button onclick="massAssign('grupo', document.getElementById('mass-group-val').value)" class="flex-1 bg-green-600 hover:bg-green-500 text-white py-2 rounded transition-all">Atribuir Grupo</button>
             </div>
           </div>
         </div>
-        <button onclick="closeAssignRoomModal()" class="mt-6 w-full py-2 bg-slate-600 text-white rounded-lg">Fechar</button>
+        <button onclick="closeAssignRoomModal()" class="mt-6 w-full py-2 bg-slate-600 hover:bg-slate-500 text-white rounded-lg transition-all">Fechar</button>
       </div>
     </div>
 
@@ -540,16 +574,16 @@ function renderModals() {
 
     <!-- Modal Gestão de Calendário -->
     <div id="calendar-management-modal" class="hidden fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-      <div class="bg-slate-800 p-6 rounded-2xl w-full max-w-5xl border border-slate-600 flex flex-col h-[85vh]">
-        <div class="flex justify-between items-center mb-4 border-b border-slate-700 pb-4">
-          <h3 class="text-white text-2xl font-bold flex items-center gap-2">📅 Gestão de Calendário <span class="text-[10px] bg-slate-700 text-slate-300 px-2 py-1 rounded uppercase tracking-widest ml-2">${currentLab}</span></h3>
+      <div class="bg-slate-800 p-4 sm:p-6 rounded-2xl w-full max-w-5xl border border-slate-600 flex flex-col h-[90vh] sm:h-[85vh]">
+        <div class="flex justify-between items-center mb-4 border-b border-slate-700 pb-4 shrink-0">
+          <h3 class="text-white text-xl sm:text-2xl font-bold flex items-center gap-2">📅 Gestão de Calendário <span class="text-[10px] bg-slate-700 text-slate-300 px-2 py-1 rounded uppercase tracking-widest ml-2">${getLabLabel()}</span></h3>
           <button onclick="closeCalendarManagementModal()" class="text-slate-400 hover:text-white text-2xl font-bold">✕</button>
         </div>
 
-        <div class="flex gap-2 mb-6 border-b border-slate-700 pb-2">
-          <button onclick="switchCalendarTab('diario')" id="tab-btn-diario" class="px-4 py-2 text-sm font-bold rounded-t-lg bg-amber-600 text-white transition-colors">📝 Lançar Aula</button>
-          <button onclick="switchCalendarTab('horarios')" id="tab-btn-horarios" class="px-4 py-2 text-sm font-bold rounded-t-lg bg-slate-700 text-slate-400 hover:text-white transition-colors">⏰ Horários Fixos</button>
-          <button onclick="switchCalendarTab('eventos')" id="tab-btn-eventos" class="px-4 py-2 text-sm font-bold rounded-t-lg bg-slate-700 text-slate-400 hover:text-white transition-colors">🛑 Feriados e Eventos</button>
+        <div class="flex flex-wrap gap-2 mb-4 sm:mb-6 border-b border-slate-700 pb-2 shrink-0">
+          <button onclick="switchCalendarTab('diario')" id="tab-btn-diario" class="px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg bg-amber-600 text-white transition-colors">📝 Lançar Aula</button>
+          <button onclick="switchCalendarTab('horarios')" id="tab-btn-horarios" class="px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg bg-slate-700 text-slate-400 hover:text-white transition-colors">⏰ Horários Fixos</button>
+          <button onclick="switchCalendarTab('eventos')" id="tab-btn-eventos" class="px-4 py-2 text-xs sm:text-sm font-bold rounded-t-lg bg-slate-700 text-slate-400 hover:text-white transition-colors">🛑 Feriados e Eventos</button>
         </div>
 
         <div id="tab-content-diario" class="flex-1 flex flex-col overflow-y-auto custom-scrollbar pr-2 pb-2">
@@ -560,17 +594,17 @@ function renderModals() {
             <div><label class="text-xs text-slate-400 font-bold block mb-1">Turma</label><select id="cal-dia-turma" onchange="calcularPrevisaoTurma()" class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"></select></div>
           </div>
 
-          <div id="painel-previsao-aula" class="flex-1 min-h-[300px] bg-slate-900 rounded-xl border border-slate-700 p-4 sm:p-6 flex flex-col items-center justify-center text-center">
+          <div id="painel-previsao-aula" class="flex-1 min-h-[260px] bg-slate-900 rounded-xl border border-slate-700 p-4 sm:p-6 flex flex-col items-center justify-center text-center">
             <p class="text-slate-500 italic">Selecione a Data, Sede, Série e Turma para carregar a projeção.</p>
           </div>
         </div>
 
         <div id="tab-content-horarios" class="hidden flex-1 flex flex-col overflow-hidden">
-          <div class="flex flex-wrap gap-2 mb-4 bg-slate-900 p-4 rounded-xl border border-slate-700">
-            <select id="cal-horario-sede" onchange="updateCalSeries('horario')" class="flex-1 p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="">Sede...</option></select>
-            <select id="cal-horario-serie" onchange="updateCalTurmas('horario')" class="flex-1 p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="">Série...</option></select>
-            <select id="cal-horario-turma" class="flex-1 p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="">Turma...</option></select>
-            <select id="cal-horario-dia" class="flex-1 p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm">
+          <div class="flex flex-wrap gap-2 mb-4 bg-slate-900 p-4 rounded-xl border border-slate-700 shrink-0">
+            <select id="cal-horario-sede" onchange="updateCalSeries('horario')" class="flex-1 min-w-[140px] p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="">Sede...</option></select>
+            <select id="cal-horario-serie" onchange="updateCalTurmas('horario')" class="flex-1 min-w-[140px] p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="">Série...</option></select>
+            <select id="cal-horario-turma" class="flex-1 min-w-[140px] p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="">Turma...</option></select>
+            <select id="cal-horario-dia" class="flex-1 min-w-[150px] p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm">
               <option value="">Dia da Semana...</option>
               <option value="1">Segunda-feira</option>
               <option value="2">Terça-feira</option>
@@ -578,13 +612,13 @@ function renderModals() {
               <option value="4">Quinta-feira</option>
               <option value="5">Sexta-feira</option>
             </select>
-            <button onclick="saveHorarioFixo()" class="bg-blue-600 text-white px-4 py-2 rounded font-bold hover:bg-blue-500">Salvar Horário</button>
+            <button onclick="saveHorarioFixo()" class="bg-blue-600 text-white px-4 py-2 rounded font-bold hover:bg-blue-500 transition-all">Salvar Horário</button>
           </div>
-          <div id="lista-horarios-fixos" class="flex-1 overflow-y-auto custom-scrollbar space-y-2 pb-10"></div>
+          <div id="lista-horarios-fixos" class="flex-1 overflow-y-auto custom-scrollbar space-y-2 pb-10 pr-1"></div>
         </div>
 
         <div id="tab-content-eventos" class="hidden flex-1 flex flex-col overflow-hidden">
-          <div class="grid grid-cols-2 md:grid-cols-6 gap-2 mb-4 bg-slate-900 p-4 rounded-xl border border-slate-700 items-end">
+          <div class="grid grid-cols-2 md:grid-cols-6 gap-2 mb-4 bg-slate-900 p-4 rounded-xl border border-slate-700 items-end shrink-0">
             <div class="col-span-2 md:col-span-1"><label class="text-xs text-slate-400 font-bold block mb-1">Tipo</label><select id="cal-ev-tipo" class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="feriado">Feriado</option><option value="provas">Semana de Provas</option><option value="ferias">Férias</option><option value="outros">Outros Bloqueios</option></select></div>
             <div class="col-span-2 md:col-span-2"><label class="text-xs text-slate-400 font-bold block mb-1">Título</label><input type="text" id="cal-ev-titulo" placeholder="Ex: Provas Bimestrais..." class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"></div>
             <div><label class="text-xs text-slate-400 font-bold block mb-1">Sede</label><select id="cal-ev-sede" onchange="updateCalEventSeries()" class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="todos">Todas</option></select></div>
@@ -592,9 +626,9 @@ function renderModals() {
             <div><label class="text-xs text-slate-400 font-bold block mb-1">Turma</label><select id="cal-ev-turma" class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"><option value="todos">Todas</option></select></div>
             <div class="col-span-2 md:col-span-1"><label class="text-xs text-slate-400 font-bold block mb-1">Início</label><input type="date" id="cal-ev-inicio" class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"></div>
             <div class="col-span-2 md:col-span-1"><label class="text-xs text-slate-400 font-bold block mb-1">Fim</label><input type="date" id="cal-ev-fim" class="w-full p-2 bg-slate-800 border border-slate-600 rounded text-white text-sm"></div>
-            <button onclick="saveEventoGlobal()" class="col-span-2 md:col-span-6 bg-amber-600 text-white py-2 rounded font-bold hover:bg-amber-500 mt-2">Gravar Evento / Bloqueio</button>
+            <button onclick="saveEventoGlobal()" class="col-span-2 md:col-span-6 bg-amber-600 text-white py-2 rounded font-bold hover:bg-amber-500 mt-2 transition-all">Gravar Evento / Bloqueio</button>
           </div>
-          <div id="lista-eventos-globais" class="flex-1 overflow-y-auto custom-scrollbar space-y-2 pb-10"></div>
+          <div id="lista-eventos-globais" class="flex-1 overflow-y-auto custom-scrollbar space-y-2 pb-10 pr-1"></div>
         </div>
       </div>
     </div>
@@ -610,7 +644,7 @@ function applyFilters() {
   const parte = document.getElementById('filter-parte-sala')?.value || 'todos';
   const search = document.getElementById('search-nome')?.value.toLowerCase() || '';
 
-  updateFilterOptions('management', { sede, serie });
+  updateFilterOptions('management', { sede, serie, turma });
 
   filteredStudents = allStudents.filter(s => {
     const mSede = sede === 'todos' || s.sede === sede;
@@ -640,9 +674,9 @@ function updateFilterOptions(ctx, currentFilters = {}) {
     baseParaDropdowns = baseParaDropdowns.filter(s => s.serie === currentFilters.serie);
   }
 
-  const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
-  const series = [...new Set(baseParaDropdowns.map(s => s.serie))].sort();
-  const turmas = [...new Set(baseParaDropdowns.map(s => s.nome_turma))].sort();
+  const sedes = [...new Set(allStudents.map(s => s.sede))].filter(Boolean).sort();
+  const series = [...new Set(baseParaDropdowns.map(s => s.serie))].filter(Boolean).sort();
+  const turmas = [...new Set(baseParaDropdowns.map(s => s.nome_turma))].filter(Boolean).sort();
 
   const populate = (id, list, selectedValue) => {
     const el = document.getElementById(prefix + id);
@@ -674,7 +708,7 @@ function clearFilters() {
   if (parte) parte.value = 'todos';
   if (busca) busca.value = '';
 
-  updateFilterOptions('management', { sede: 'todos', serie: 'todos' });
+  updateFilterOptions('management', { sede: 'todos', serie: 'todos', turma: 'todos' });
   applyFilters();
   showToast("Filtros limpos", "success");
 }
@@ -687,7 +721,7 @@ function loadMoreStudents() {
 function renderStudentList() {
   const cont = document.getElementById('student-list');
   const count = document.getElementById('student-count');
-  if (!cont) return;
+  if (!cont || !count) return;
 
   count.innerText = filteredStudents.length;
 
@@ -702,7 +736,7 @@ function renderStudentList() {
           <th class="p-3 text-left w-12">#</th>
           <th class="p-3 text-left">Nome</th>
           <th class="p-3 text-left">Turma</th>
-          <th class="p-3 text-left">Lado/G (${currentLab.toUpperCase()})</th>
+          <th class="p-3 text-left">Lado/G (${getLabLabel()})</th>
           <th class="p-3 text-center">Ações</th>
         </tr>
       </thead>
@@ -727,9 +761,9 @@ function renderStudentList() {
               </td>
               <td class="p-3 text-center">
                 <button onclick="openEditModal('${s.ra}')" title="Editar" class="text-blue-400 hover:text-blue-300 mr-3 transition-colors">✏️</button>
-                ${currentLab === 'maker'
+                ${currentLab === 'steam'
                   ? `<button onclick="deleteStudent('${s.id}')" title="Excluir" class="text-red-400 hover:text-red-300 transition-colors">🗑️</button>`
-                  : '<span title="Apenas Admin Maker pode excluir" class="opacity-20 grayscale cursor-not-allowed">🗑️</span>'}
+                  : '<span title="Apenas Admin STEAM pode excluir" class="opacity-20 grayscale cursor-not-allowed">🗑️</span>'}
               </td>
             </tr>`;
         }).join('')}
@@ -744,12 +778,13 @@ function renderStudentList() {
 }
 
 function populateModalDropdowns(studentData = null) {
-  const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
-  const series = [...new Set(allStudents.map(s => s.serie))].sort();
-  const turmas = [...new Set(allStudents.map(s => s.nome_turma))].sort();
+  const sedes = [...new Set(allStudents.map(s => s.sede))].filter(Boolean).sort();
+  const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
+  const turmas = [...new Set(allStudents.map(s => s.nome_turma))].filter(Boolean).sort();
 
   const fill = (id, list, selected) => {
     const el = document.getElementById(id);
+    if (!el) return;
     el.innerHTML = list.map(x => `<option value="${x}">${x}</option>`).join('');
     if (selected) el.value = selected;
   };
@@ -760,12 +795,12 @@ function populateModalDropdowns(studentData = null) {
 }
 
 function openEditModal(ra) {
-  const s = allStudents.find(x => x.ra === ra);
+  const s = allStudents.find(x => String(x.ra) === String(ra));
   if (!s) return showToast("Aluno não encontrado", "error");
 
   const assign = getStudentAssignment(ra);
 
-  document.getElementById('modal-title').innerText = `Editar Aluno (${currentLab.toUpperCase()})`;
+  document.getElementById('modal-title').innerText = `Editar Aluno (${getLabLabel()})`;
   populateModalDropdowns(s);
 
   document.getElementById('m-nome').value = s.nome_aluno;
@@ -798,6 +833,13 @@ function openEditModal(ra) {
 function openAddModal() {
   document.getElementById('modal-title').innerText = "Adicionar Aluno";
   document.getElementById('student-form').reset();
+  ['m-nome', 'm-ra', 'm-sede', 'm-serie', 'm-turma', 'm-parte', 'm-grupo'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.disabled = false;
+      el.classList.remove('opacity-50', 'cursor-not-allowed', 'bg-slate-800');
+    }
+  });
   populateModalDropdowns();
   document.getElementById('student-modal').classList.remove('hidden');
 }
@@ -808,25 +850,27 @@ function closeStudentModal() {
 
 async function handleStudentSubmit(e) {
   e.preventDefault();
-  const ra = document.getElementById('m-ra').value;
+  const ra = document.getElementById('m-ra').value.trim();
 
   try {
-    const { error: errStudent } = await _supabase
-      .from('students')
-      .upsert({
-        nome_aluno: document.getElementById('m-nome').value,
-        ra: ra,
-        sede: document.getElementById('m-sede').value,
-        serie: document.getElementById('m-serie').value,
-        nome_turma: document.getElementById('m-turma').value
-      }, { onConflict: 'ra' });
+    if (currentLab === 'steam') {
+      const { error: errStudent } = await _supabase
+        .from('students')
+        .upsert({
+          nome_aluno: document.getElementById('m-nome').value,
+          ra: ra,
+          sede: document.getElementById('m-sede').value,
+          serie: document.getElementById('m-serie').value,
+          nome_turma: document.getElementById('m-turma').value
+        }, { onConflict: 'ra' });
 
-    if (errStudent) throw errStudent;
+      if (errStudent) throw errStudent;
+    }
 
     const { error: errAssign } = await _supabase
       .from('lab_assignments')
       .upsert({
-        ra_aluno: String(ra).trim(),
+        ra_aluno: ra,
         disciplina: currentLab,
         lado: document.getElementById('m-parte').value || null,
         grupo: document.getElementById('m-grupo').value ? parseInt(document.getElementById('m-grupo').value) : null
@@ -972,7 +1016,6 @@ async function massAssign(field, value) {
 
     if (payloads.length === 0) {
       alert("❌ Erro grave: Nenhum aluno válido foi encontrado para envio.");
-      hideLoading();
       return;
     }
 
@@ -1085,7 +1128,7 @@ function renderAttendanceScreen() {
             <div class="flex flex-col gap-2">
               <input type="date"
                 id="date-input-picker"
-                value="${selectedDate.toISOString().split('T')[0]}"
+                value="${getLocalDateKey(selectedDate)}"
                 onchange="updateDateFromPicker(this.value)"
                 class="w-full p-3 bg-blue-600 text-white rounded-lg font-bold text-center outline-none cursor-pointer border-none shadow-lg hover:bg-blue-500 transition-all">
               <p class="text-slate-400 text-[10px] text-center">Clique acima para alterar o dia</p>
@@ -1118,30 +1161,27 @@ function renderAttendanceScreen() {
 }
 
 async function updateDateFromPicker(val) {
-  if (val) {
-    const [ano, mes, dia] = val.split('-').map(Number);
-    selectedDate = new Date(ano, mes - 1, dia, 12, 0, 0);
+  if (!val) return;
 
-    showToast("Carregando data...", "info");
-    const dKey = selectedDate.toISOString().split('T')[0];
-    const { data: attData } = await _supabase
-      .from('attendance')
-      .select('*')
-      .eq('data_presenca', dKey);
-    allAttendances = attData || [];
+  const [ano, mes, dia] = val.split('-').map(Number);
+  selectedDate = new Date(ano, mes - 1, dia, 12, 0, 0);
 
-    renderAttendanceScreen();
-  }
+  showToast("Carregando data...", "info");
+  const dKey = getLocalDateKey(selectedDate);
+  const { data: attData } = await _supabase
+    .from('attendance')
+    .select('*')
+    .eq('data_presenca', dKey);
+  allAttendances = attData || [];
+
+  applyAttendanceFilters();
 }
 
 function applyAttendanceFilters() {
   const s = document.getElementById('attendance-filter-sede')?.value || 'todos';
   const e = document.getElementById('attendance-filter-serie')?.value || 'todos';
   const t = document.getElementById('attendance-filter-turno')?.value || 'todos';
-
-  const dKey = selectedDate.getFullYear() + '-' +
-    String(selectedDate.getMonth() + 1).padStart(2, '0') + '-' +
-    String(selectedDate.getDate()).padStart(2, '0');
+  const dKey = getLocalDateKey(selectedDate);
 
   updateFilterOptions('attendance', { sede: s, serie: e, turma: t });
 
@@ -1164,7 +1204,7 @@ function applyAttendanceFilters() {
   }
 
   cont.innerHTML = list.sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno)).map((x, index) => {
-    const att = allAttendances.find(a => a.ra === x.ra && a.data_presenca === dKey);
+    const att = allAttendances.find(a => a.ra === x.ra && a.data_presenca === dKey && a.disciplina === currentLab);
     const present = att ? att.presente : true;
     const assign = getStudentAssignment(x.ra);
     return `
@@ -1185,8 +1225,8 @@ function applyAttendanceFilters() {
 }
 
 async function togglePresence(ra, val) {
-  const dKey = selectedDate.toISOString().split('T')[0];
-  const student = allStudents.find(x => x.ra === ra);
+  const dKey = getLocalDateKey(selectedDate);
+  const student = allStudents.find(x => String(x.ra) === String(ra));
   if (!student) return;
 
   const { error } = await _supabase.from('attendance').upsert({
@@ -1206,7 +1246,7 @@ async function togglePresence(ra, val) {
     if (index !== -1) allAttendances[index].presente = val;
     else allAttendances.push({ ra, data_presenca: dKey, disciplina: currentLab, presente: val });
 
-    showToast(`${val ? 'Presente' : 'Ausente'} em ${currentLab.toUpperCase()}`, "success");
+    showToast(`${val ? 'Presente' : 'Ausente'} em ${getLabLabel()}`, "success");
   }
 }
 
@@ -1217,8 +1257,8 @@ function renderEvaluationScreen() {
   currentScreen = 'evaluation';
   const app = document.getElementById('app');
 
-  const themeColor = currentLab === 'maker' ? 'border-blue-500' : 'border-emerald-500';
-  const bgColor = currentLab === 'maker' ? 'bg-blue-600' : 'bg-emerald-600';
+  const themeColor = currentLab === 'steam' ? 'border-blue-500' : 'border-emerald-500';
+  const bgColor = currentLab === 'steam' ? 'bg-blue-600' : 'bg-emerald-600';
 
   app.innerHTML = `
     <div class="min-h-full p-4 md:p-8">
@@ -1226,9 +1266,9 @@ function renderEvaluationScreen() {
         ${renderNavigationHeader()}
 
         <div class="flex bg-slate-900 p-1 rounded-xl border border-slate-700 mb-6 no-print shadow-2xl">
-          <button onclick="currentLab='maker'; renderEvaluationScreen();"
-            class="flex-1 py-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-2 ${currentLab === 'maker' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
-            🛠️ LABORATÓRIO MAKER
+          <button onclick="currentLab='steam'; renderEvaluationScreen();"
+            class="flex-1 py-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-2 ${currentLab === 'steam' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
+            🛠️ LABORATÓRIO STEAM
           </button>
           <button onclick="currentLab='ciencias'; renderEvaluationScreen();"
             class="flex-1 py-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-2 ${currentLab === 'ciencias' ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
@@ -1240,7 +1280,7 @@ function renderEvaluationScreen() {
           <div class="flex flex-col md:flex-row justify-between items-center gap-4 border-b border-slate-700 pb-4">
             <h2 class="text-white font-bold text-xl flex items-center gap-2">
               <span class="${bgColor} w-2 h-6 rounded-full"></span>
-              Painel do Avaliador - <span class="uppercase">${currentLab}</span>
+              Painel do Avaliador - <span class="uppercase">${getLabLabel()}</span>
             </h2>
             <div class="w-full md:w-72">
               <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Seu Nome (Avaliador)</label>
@@ -1289,8 +1329,8 @@ function renderEvaluationScreen() {
 }
 
 function populateInitialEvalFilters() {
-  const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
-  const series = [...new Set(allStudents.map(s => s.serie))].sort();
+  const sedes = [...new Set(allStudents.map(s => s.sede))].filter(Boolean).sort();
+  const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
 
   document.getElementById('ev-sede').innerHTML = sedes.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('ev-serie').innerHTML = series.map(s => `<option value="${s}">${s}</option>`).join('');
@@ -1306,11 +1346,13 @@ function populateInitialEvalFilters() {
   if (lastFilters) {
     setTimeout(() => {
       const tSel = document.getElementById('ev-turma');
-      if (Array.from(tSel.options).some(opt => opt.value === lastFilters.turma)) {
+      if (tSel && Array.from(tSel.options).some(opt => opt.value === lastFilters.turma)) {
         tSel.value = lastFilters.turma;
       }
-      document.getElementById('ev-lado').value = lastFilters.lado || 'todos';
-      document.getElementById('ev-grupo').value = lastFilters.grupo || 'todos';
+      const lSel = document.getElementById('ev-lado');
+      const gSel = document.getElementById('ev-grupo');
+      if (lSel) lSel.value = lastFilters.lado || 'todos';
+      if (gSel) gSel.value = lastFilters.grupo || 'todos';
       applyEvalList();
     }, 100);
   }
@@ -1332,7 +1374,7 @@ async function loadEvaluatorsList() {
     .from('evaluations_fetec')
     .select('nome_professor');
 
-  if (error) return;
+  if (error || !data) return;
 
   const uniqueNames = [...new Set(data.map(item => item.nome_professor))].filter(Boolean).sort();
   const datalist = document.getElementById('evaluators-list');
@@ -1346,7 +1388,7 @@ function updateEvalFilters() {
   const sr = document.getElementById('ev-serie').value;
 
   const listaFiltrada = allStudents.filter(x => x.sede === s && x.serie === sr);
-  const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].sort();
+  const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].filter(Boolean).sort();
   const grupos = [...new Set(listaFiltrada.map(x => getStudentAssignment(x.ra).grupo || x.grupo))]
     .filter(Boolean)
     .sort((a, b) => a - b);
@@ -1385,7 +1427,7 @@ function loadPersistentEvalFilters() {
 
 function renderEvalCard(titulo, ra, grupo, lado, membros = "", serie = "") {
   const id = ra || `g${grupo}-${lado}`;
-  const isOitavoCiencias = currentLab === 'ciencias' && serie.includes('8');
+  const isOitavoCiencias = currentLab === 'ciencias' && String(serie).includes('8');
 
   const criterios = isOitavoCiencias
     ? [
@@ -1448,11 +1490,11 @@ function renderEvalCard(titulo, ra, grupo, lado, membros = "", serie = "") {
 }
 
 function applyEvalList() {
-  const sede = document.getElementById('ev-sede').value;
-  const serie = document.getElementById('ev-serie').value;
-  const turma = document.getElementById('ev-turma').value;
-  const lado = document.getElementById('ev-lado').value;
-  const grupoSel = document.getElementById('ev-grupo').value;
+  const sede = document.getElementById('ev-sede')?.value;
+  const serie = document.getElementById('ev-serie')?.value;
+  const turma = document.getElementById('ev-turma')?.value;
+  const lado = document.getElementById('ev-lado')?.value;
+  const grupoSel = document.getElementById('ev-grupo')?.value;
   const cont = document.getElementById('eval-container');
 
   if (!cont) return;
@@ -1490,7 +1532,7 @@ function applyEvalList() {
     return;
   }
 
-  if (serie.includes("6")) {
+  if (String(serie).includes("6")) {
     cont.innerHTML = listaFiltrada
       .sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno))
       .map(aluno => {
@@ -1525,15 +1567,15 @@ function applyEvalList() {
 
   setTimeout(() => {
     loadExistingEvaluations();
-  }, 200);
+  }, 150);
 }
 
 async function loadExistingEvaluations() {
-  const sede = document.getElementById('ev-sede').value;
-  const turma = document.getElementById('ev-turma').value;
-  const prof = document.getElementById('evaluator-name').value.trim();
+  const sede = document.getElementById('ev-sede')?.value;
+  const turma = document.getElementById('ev-turma')?.value;
+  const prof = document.getElementById('evaluator-name')?.value.trim();
 
-  if (!prof) return;
+  if (!prof || !sede || !turma) return;
 
   const { data, error } = await _supabase
     .from('evaluations_fetec')
@@ -1543,40 +1585,42 @@ async function loadExistingEvaluations() {
     .eq('nome_professor', prof)
     .eq('disciplina', currentLab);
 
-  if (error) return;
+  if (error || !data || data.length === 0) return;
 
-  if (data && data.length > 0) {
-    data.forEach(ev => {
-      const id = ev.ra_aluno || `g${ev.grupo}-${ev.lado}`;
-      const card = document.getElementById(`card-${id}`);
+  data.forEach(ev => {
+    const id = ev.ra_aluno || `g${ev.grupo}-${ev.lado}`;
+    const card = document.getElementById(`card-${id}`);
 
-      if (card) {
-        const setVal = (sub, val) => {
-          const el = document.getElementById(`nota-${id}-${sub}`);
-          if (el) el.value = val;
-        };
+    if (card) {
+      const setVal = (sub, val) => {
+        const el = document.getElementById(`nota-${id}-${sub}`);
+        if (el) el.value = val ?? '';
+      };
 
-        setVal('Oralidade', ev.nota_oralidade);
-        setVal('Postura', ev.nota_postura);
-        setVal('Dominio', ev.nota_dominio);
-        setVal('Pontualidade', ev.nota_pontualidade);
-        setVal('Execucao', ev.nota_execucao);
-        setVal('Criatividade', ev.nota_criatividade);
-        setVal('Cartaz', ev.nota_cartaz);
-        setVal('Apresentacao', ev.nota_apresentacao);
+      setVal('Oralidade', ev.nota_oralidade);
+      setVal('Postura', ev.nota_postura);
+      setVal('Dominio', ev.nota_dominio);
+      setVal('Pontualidade', ev.nota_pontualidade);
+      setVal('Execucao', ev.nota_execucao);
+      setVal('Criatividade', ev.nota_criatividade);
+      setVal('Cartaz', ev.nota_cartaz);
+      setVal('Apresentacao', ev.nota_apresentacao);
 
-        document.getElementById(`obs-${id}`).value = ev.observacao || '';
-        document.getElementById(`apto-${id}`).checked = ev.apto_fetec;
+      const obsEl = document.getElementById(`obs-${id}`);
+      const aptoEl = document.getElementById(`apto-${id}`);
+      if (obsEl) obsEl.value = ev.observacao || '';
+      if (aptoEl) aptoEl.checked = Boolean(ev.apto_fetec);
 
-        const btn = card.querySelector('button');
+      const btn = card.querySelector('button');
+      if (btn) {
         btn.innerText = "✅ Atualizar Avaliação";
         btn.classList.replace('bg-emerald-600', 'bg-blue-600');
-        card.classList.add('border-blue-500/50');
-
-        calculateLiveMedia(id);
       }
-    });
-  }
+      card.classList.add('border-blue-500/50');
+
+      calculateLiveMedia(id);
+    }
+  });
 }
 
 function calculateLiveMedia(cardId) {
@@ -1592,7 +1636,7 @@ function calculateLiveMedia(cardId) {
     const val = parseFloat(input.value.toString().replace(',', '.'));
     const maxVal = parseFloat(input.getAttribute('max')) || 10;
 
-    if (val > maxVal) {
+    if (val > maxVal || val < 0) {
       temErro = true;
       input.classList.add('bg-red-900/50', 'border-red-500', 'text-red-200');
     } else {
@@ -1672,7 +1716,7 @@ async function saveFetecEval(ra, grupo, ladoCard, cardId) {
     lado: ladoReal,
     nome_professor: prof,
     disciplina: currentLab,
-    data_eval: new Date().toISOString().split('T')[0],
+    data_eval: getLocalDateKey(),
     nota_oralidade: getNotaLimpa('Oralidade'),
     nota_postura: getNotaLimpa('Postura'),
     nota_dominio: getNotaLimpa('Dominio'),
@@ -1744,6 +1788,18 @@ function focusNextCard(currentId) {
 // =====================================================================
 // 7. MÓDULO FETEC: RESULTADOS, RANKING E LOG
 // =====================================================================
+function switchResultsLab(lab) {
+  currentLab = lab;
+  const btnSteam = document.getElementById('res-tab-steam');
+  const btnCiencias = document.getElementById('res-tab-ciencias');
+  if (btnSteam && btnCiencias) {
+    btnSteam.className = `flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${lab === 'steam' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:text-slate-300'}`;
+    btnCiencias.className = `flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${lab === 'ciencias' ? 'bg-emerald-600 text-white' : 'text-slate-500 hover:text-slate-300'}`;
+  }
+  updateResultFilters();
+  generateRanking();
+}
+
 async function renderResultsScreen() {
   currentScreen = 'results';
   const app = document.getElementById('app');
@@ -1754,11 +1810,11 @@ async function renderResultsScreen() {
         ${renderNavigationHeader()}
 
         <div class="flex bg-slate-900 p-1 rounded-xl border border-slate-700 mb-6 no-print shadow-lg">
-          <button onclick="currentLab='maker'; generateRanking();"
-            class="flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${currentLab === 'maker' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:text-slate-300'}">
-            RANKING MAKER
+          <button id="res-tab-steam" onclick="switchResultsLab('steam')"
+            class="flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${currentLab === 'steam' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:text-slate-300'}">
+            RANKING STEAM
           </button>
-          <button onclick="currentLab='ciencias'; generateRanking();"
+          <button id="res-tab-ciencias" onclick="switchResultsLab('ciencias')"
             class="flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${currentLab === 'ciencias' ? 'bg-emerald-600 text-white' : 'text-slate-500 hover:text-slate-300'}">
             RANKING CIÊNCIAS
           </button>
@@ -1869,14 +1925,14 @@ function updateResultFilters() {
 }
 
 async function generateRanking() {
-  const sede = document.getElementById('res-sede').value;
-  const serie = document.getElementById('res-serie').value;
-  const turmaFiltro = document.getElementById('res-turma').value;
-  const ladoFiltro = document.getElementById('res-lado').value;
-  const grupoFiltro = document.getElementById('res-grupo').value;
+  const sede = document.getElementById('res-sede')?.value;
+  const serie = document.getElementById('res-serie')?.value;
+  const turmaFiltro = document.getElementById('res-turma')?.value;
+  const ladoFiltro = document.getElementById('res-lado')?.value;
+  const grupoFiltro = document.getElementById('res-grupo')?.value;
   const container = document.getElementById('results-content');
 
-  if (!sede || !serie) return;
+  if (!sede || !serie || !container) return;
 
   container.innerHTML = `
     <div class="text-center py-20">
@@ -1957,7 +2013,7 @@ async function generateRanking() {
         };
       }
 
-      const isOitavoCiencias = currentLab === 'ciencias' && e.serie.includes('8');
+      const isOitavoCiencias = currentLab === 'ciencias' && String(e.serie).includes('8');
       let notaDesteProf = 0;
 
       if (isOitavoCiencias) {
@@ -2085,7 +2141,7 @@ async function showEvaluationLog(key) {
     subtitle.innerText = `${dadosUnicos[0].sede} | ${dadosUnicos[0].nome_turma}`;
 
     body.innerHTML = dadosUnicos.map(ev => {
-      const isOitavoCiencias = currentLab === 'ciencias' && ev.serie.includes('8');
+      const isOitavoCiencias = currentLab === 'ciencias' && String(ev.serie).includes('8');
       let detalhesNotas = '';
       let notaFinal = 0;
 
@@ -2159,7 +2215,8 @@ function closeLogModal() {
 // 8. EXPORTAÇÃO PARA EXCEL
 // =====================================================================
 function exportAttendanceToExcel() {
-  const dKey = selectedDate.toLocaleDateString('pt-BR');
+  const dKeyBR = selectedDate.toLocaleDateString('pt-BR');
+  const dKeyISO = getLocalDateKey(selectedDate);
   const sede = document.getElementById('attendance-filter-sede')?.value || 'todos';
   const serie = document.getElementById('attendance-filter-serie')?.value || 'todos';
   const turno = document.getElementById('attendance-filter-turno')?.value || 'todos';
@@ -2173,7 +2230,7 @@ function exportAttendanceToExcel() {
   if (list.length === 0) return showToast("Nenhum dado para exportar", "error");
 
   const excelData = list.map((s, index) => {
-    const att = allAttendances.find(a => a.ra === s.ra && a.data_presenca === selectedDate.toISOString().split('T')[0]);
+    const att = allAttendances.find(a => a.ra === s.ra && a.data_presenca === dKeyISO && a.disciplina === currentLab);
     const present = att ? att.presente : true;
     return {
       "Nº": index + 1,
@@ -2188,7 +2245,7 @@ function exportAttendanceToExcel() {
   const ws = XLSX.utils.json_to_sheet(excelData);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Frequencia");
-  XLSX.writeFile(wb, `Frequencia_${currentLab}_${dKey.replace(/\//g, '-')}.xlsx`);
+  XLSX.writeFile(wb, `Frequencia_${currentLab}_${dKeyBR.replace(/\//g, '-')}.xlsx`);
 }
 
 function exportResultsToExcel() {
@@ -2219,7 +2276,7 @@ function exportResultsToExcel() {
 function exportStudentListToExcel() {
   if (filteredStudents.length === 0) return showToast("Nenhum dado para exportar", "error");
 
-  const excelData = filteredStudents.sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno)).map((s, index) => {
+  const excelData = [...filteredStudents].sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno)).map((s, index) => {
     const assign = getStudentAssignment(s.ra);
     return {
       "Nº": index + 1,
@@ -2244,7 +2301,7 @@ function exportStudentListToExcel() {
 // =====================================================================
 function openAdminProjectsModal() {
   selectedAdminProjectId = null;
-  document.getElementById('admin-proj-lab').innerText = currentLab;
+  document.getElementById('admin-proj-lab').innerText = getLabLabel();
 
   const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
   document.getElementById('new-project-serie').innerHTML = '<option value="">Selecione a Série...</option>' +
@@ -2270,8 +2327,9 @@ function renderAdminProjects() {
 
   list.innerHTML = myProjects.sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map(p => {
     const isSelected = p.id === selectedAdminProjectId;
+    const safeName = String(p.nome_projeto || '').replace(/'/g, "\\'");
     return `
-      <div class="flex justify-between items-center p-3 rounded-lg border transition-all ${isSelected ? 'bg-blue-900/40 border-blue-500' : 'bg-slate-800 border-slate-700 hover:border-slate-500'} cursor-pointer" onclick="selectAdminProject('${p.id}', '${p.nome_projeto}')">
+      <div class="flex justify-between items-center p-3 rounded-lg border transition-all ${isSelected ? 'bg-blue-900/40 border-blue-500' : 'bg-slate-800 border-slate-700 hover:border-slate-500'} cursor-pointer" onclick="selectAdminProject('${p.id}', '${safeName}')">
         <div class="flex flex-col truncate pr-2">
           <span class="text-white text-sm font-medium">${p.nome_projeto}</span>
           <span class="text-slate-500 text-[10px] uppercase tracking-wider">${p.serie || 'Série não definida'}</span>
@@ -2415,7 +2473,7 @@ function renderTrackingScreen() {
           <div class="flex flex-col md:flex-row justify-between items-center gap-4 border-b border-slate-700 pb-4">
             <h2 class="text-white font-bold text-xl flex items-center gap-2">
               <span class="bg-purple-600 w-2 h-6 rounded-full"></span>
-              Acompanhamento de Equipes - <span class="uppercase">${currentLab}</span>
+              Acompanhamento de Equipes - <span class="uppercase">${getLabLabel()}</span>
             </h2>
           </div>
 
@@ -2455,8 +2513,8 @@ function renderTrackingScreen() {
 }
 
 function populateTrackingInitialFilters() {
-  const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
-  const series = [...new Set(allStudents.map(s => s.serie))].sort();
+  const sedes = [...new Set(allStudents.map(s => s.sede))].filter(Boolean).sort();
+  const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
 
   document.getElementById('trk-sede').innerHTML = sedes.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('trk-serie').innerHTML = series.map(s => `<option value="${s}">${s}</option>`).join('');
@@ -2465,11 +2523,11 @@ function populateTrackingInitialFilters() {
 }
 
 function updateTrackingFilters() {
-  const s = document.getElementById('trk-sede').value;
-  const sr = document.getElementById('trk-serie').value;
+  const s = document.getElementById('trk-sede')?.value;
+  const sr = document.getElementById('trk-serie')?.value;
 
   const listaFiltrada = allStudents.filter(x => x.sede === s && x.serie === sr);
-  const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].sort();
+  const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].filter(Boolean).sort();
 
   const selectTurma = document.getElementById('trk-turma');
   const turmaAnterior = selectTurma.value;
@@ -2493,12 +2551,14 @@ function updateTrackingFilters() {
 }
 
 function applyTrackingList() {
-  const sede = document.getElementById('trk-sede').value;
-  const serie = document.getElementById('trk-serie').value;
-  const turma = document.getElementById('trk-turma').value;
-  const ladoFiltro = document.getElementById('trk-lado').value;
-  const projetoId = document.getElementById('trk-projeto').value;
+  const sede = document.getElementById('trk-sede')?.value;
+  const serie = document.getElementById('trk-serie')?.value;
+  const turma = document.getElementById('trk-turma')?.value;
+  const ladoFiltro = document.getElementById('trk-lado')?.value;
+  const projetoId = document.getElementById('trk-projeto')?.value;
   const cont = document.getElementById('tracking-container');
+
+  if (!cont) return;
 
   if (!projetoId) {
     cont.innerHTML = `
@@ -2654,9 +2714,13 @@ function openCalendarManagementModal() {
   document.getElementById('cal-dia-turma').innerHTML = '<option value="">Selecione a Turma...</option>';
   document.getElementById('cal-horario-serie').innerHTML = '<option value="">Série...</option>';
   document.getElementById('cal-horario-turma').innerHTML = '<option value="">Turma...</option>';
+  document.getElementById('cal-ev-serie').innerHTML = '<option value="todos">Todas</option>';
+  document.getElementById('cal-ev-turma').innerHTML = '<option value="todos">Todas</option>';
 
-  document.getElementById('cal-dia-aula').value = new Date().toISOString().split('T')[0];
+  document.getElementById('cal-dia-aula').value = getLocalDateKey();
 
+  renderHorariosFixos();
+  renderEventosGlobais();
   switchCalendarTab('diario');
 }
 
@@ -2686,7 +2750,7 @@ function updateCalSeries(context) {
   const prefix = context === 'diario' ? 'cal-dia' : 'cal-horario';
   const sede = document.getElementById(`${prefix}-sede`).value;
 
-  const series = [...new Set(allStudents.filter(s => s.sede === sede).map(s => s.serie))].sort();
+  const series = [...new Set(allStudents.filter(s => s.sede === sede).map(s => s.serie))].filter(Boolean).sort();
   document.getElementById(`${prefix}-serie`).innerHTML =
     `<option value="">${context === 'diario' ? 'Selecione a Série...' : 'Série...'}</option>` +
     series.map(s => `<option value="${s}">${s}</option>`).join('');
@@ -2702,7 +2766,7 @@ function updateCalTurmas(context) {
   const sede = document.getElementById(`${prefix}-sede`).value;
   const serie = document.getElementById(`${prefix}-serie`).value;
 
-  const turmas = [...new Set(allStudents.filter(s => s.sede === sede && s.serie === serie).map(s => s.nome_turma))].sort();
+  const turmas = [...new Set(allStudents.filter(s => s.sede === sede && s.serie === serie).map(s => s.nome_turma))].filter(Boolean).sort();
   document.getElementById(`${prefix}-turma`).innerHTML =
     `<option value="">${context === 'diario' ? 'Selecione a Turma...' : 'Turma...'}</option>` +
     turmas.map(t => `<option value="${t}">${t}</option>`).join('');
@@ -2712,7 +2776,9 @@ function updateCalTurmas(context) {
 
 function updateCalEventSeries() {
   const sede = document.getElementById('cal-ev-sede').value;
-  const series = [...new Set(allStudents.filter(s => s.sede === sede).map(s => s.serie))].filter(Boolean).sort();
+  const series = sede === 'todos'
+    ? []
+    : [...new Set(allStudents.filter(s => s.sede === sede).map(s => s.serie))].filter(Boolean).sort();
   document.getElementById('cal-ev-serie').innerHTML = '<option value="todos">Todas</option>' + series.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('cal-ev-turma').innerHTML = '<option value="todos">Todas</option>';
 }
@@ -2720,12 +2786,15 @@ function updateCalEventSeries() {
 function updateCalEventTurmas() {
   const sede = document.getElementById('cal-ev-sede').value;
   const serie = document.getElementById('cal-ev-serie').value;
-  const turmas = [...new Set(allStudents.filter(s => s.sede === sede && s.serie === serie).map(s => s.nome_turma))].filter(Boolean).sort();
+  const turmas = (sede === 'todos' || serie === 'todos')
+    ? []
+    : [...new Set(allStudents.filter(s => s.sede === sede && s.serie === serie).map(s => s.nome_turma))].filter(Boolean).sort();
   document.getElementById('cal-ev-turma').innerHTML = '<option value="todos">Todas</option>' + turmas.map(t => `<option value="${t}">${t}</option>`).join('');
 }
 
 function renderHorariosFixos() {
   const list = document.getElementById('lista-horarios-fixos');
+  if (!list) return;
   const meusHorarios = allSchedules.filter(s => s.disciplina === currentLab);
 
   if (meusHorarios.length === 0) {
@@ -2747,6 +2816,7 @@ function renderHorariosFixos() {
 
 function renderEventosGlobais() {
   const list = document.getElementById('lista-eventos-globais');
+  if (!list) return;
   const meusEventos = allEvents.filter(s => s.disciplina === currentLab);
 
   if (meusEventos.length === 0) {
@@ -2764,16 +2834,17 @@ function renderEventosGlobais() {
   list.innerHTML = meusEventos.sort((a, b) => new Date(a.data_inicio) - new Date(b.data_inicio)).map(ev => {
     const dtIni = ev.data_inicio.split('-').reverse().join('/');
     const dtFim = ev.data_fim.split('-').reverse().join('/');
+    const escopo = [ev.sede, ev.serie, ev.nome_turma].filter(Boolean).join(' • ') || 'Geral (Todas as turmas)';
     return `
       <div class="flex justify-between items-center bg-slate-800 p-3 rounded-lg border border-slate-700">
         <div>
-          <p class="text-white font-bold text-sm flex items-center gap-2">
+          <p class="text-white font-bold text-sm flex flex-wrap items-center gap-2">
             <span class="${cores[ev.tipo] || 'text-white'} text-[10px] uppercase font-black bg-slate-900 px-2 py-1 rounded">${ev.tipo}</span>
             ${ev.titulo}
           </p>
-          <p class="text-slate-400 text-xs mt-1">De ${dtIni} até ${dtFim}</p>
+          <p class="text-slate-400 text-xs mt-1">De ${dtIni} até ${dtFim} <span class="text-slate-500">• ${escopo}</span></p>
         </div>
-        <button onclick="deleteData('calendario_eventos', '${ev.id}', 'allEvents', renderEventosGlobais)" class="text-red-400 hover:text-red-300">🗑️</button>
+        <button onclick="deleteData('calendario_eventos', '${ev.id}', 'allEvents', renderEventosGlobais)" class="text-red-400 hover:text-red-300 px-2">🗑️</button>
       </div>`;
   }).join('');
 }
@@ -2796,11 +2867,13 @@ async function deleteData(tabela, id, arrayGlobal, renderFunc) {
 }
 
 function calcularPrevisaoTurma() {
-  const dateStr = document.getElementById('cal-dia-aula').value;
-  const sede = document.getElementById('cal-dia-sede').value;
-  const serie = document.getElementById('cal-dia-serie').value;
-  const turma = document.getElementById('cal-dia-turma').value;
+  const dateStr = document.getElementById('cal-dia-aula')?.value;
+  const sede = document.getElementById('cal-dia-sede')?.value;
+  const serie = document.getElementById('cal-dia-serie')?.value;
+  const turma = document.getElementById('cal-dia-turma')?.value;
   const painel = document.getElementById('painel-previsao-aula');
+
+  if (!painel) return;
 
   if (!dateStr || !sede || !serie || !turma) {
     painel.innerHTML = `<p class="text-slate-500 italic">Selecione Data, Sede, Série e Turma para carregar a projeção.</p>`;
@@ -2812,7 +2885,7 @@ function calcularPrevisaoTurma() {
 
   if (!horario) {
     painel.innerHTML = `
-      <div class="bg-amber-900/20 p-6 rounded-xl border border-amber-500/30 w-full text-center">
+      <div class="bg-amber-900/20 p-4 sm:p-6 rounded-xl border border-amber-500/30 w-full text-center">
         <h4 class="text-amber-400 font-bold text-lg mb-2">Turma sem Horário Fixo</h4>
         <p class="text-slate-300 text-sm mb-4">O algoritmo precisa saber em qual dia da semana essa turma tem aula.</p>
         <p class="text-xs text-amber-500 font-bold uppercase tracking-widest">Vá na aba "⏰ Horários Fixos" e defina.</p>
@@ -2891,7 +2964,7 @@ function calcularPrevisaoTurma() {
 
     while (dataCursor < dataSelecionada) {
       if (dataCursor.getDay() === horario.dia_semana) {
-        const cursorStr = dataCursor.toISOString().split('T')[0];
+        const cursorStr = getLocalDateKey(dataCursor);
 
         const evt = allEvents.find(ev =>
           ev.disciplina === currentLab &&
@@ -3078,23 +3151,29 @@ async function debugSupabase() {
     console.table(data);
   }
 
-  console.log("🧠 2. O que o aplicativo tem na memória agora (allAssignments):", allAssignments);
-  console.log("👥 3. IDs dos alunos que você selecionou no Modal:", Array.from(selectedStudentsForAssign));
+  console.log("🧠 2. Estado atual:", { currentLab, currentUser, totalAssignments: allAssignments.length, mapSize: assignmentsMap.size });
+  console.log("👥 3. IDs dos alunos selecionados no Modal:", Array.from(selectedStudentsForAssign));
 }
 
 window.onload = async () => {
-  const { data: { session } } = await _supabase.auth.getSession();
+  try {
+    const { data: { session } } = await _supabase.auth.getSession();
 
-  if (session && session.user) {
-    aplicarSessaoUsuario(session.user.email);
-    await refreshData();
+    if (session && session.user) {
+      aplicarSessaoUsuario(session.user.email);
+      await refreshData();
 
-    if (currentUser.includes('admin')) {
-      switchScreen('management');
+      if (currentUser && currentUser.includes('admin')) {
+        switchScreen('management');
+      } else {
+        renderEvaluationScreen();
+      }
     } else {
-      renderEvaluationScreen();
+      showLoginScreen();
+      hideLoading();
     }
-  } else {
+  } catch (err) {
+    console.error("Erro na inicialização:", err);
     showLoginScreen();
     hideLoading();
   }
