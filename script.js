@@ -17,7 +17,7 @@ let selectedDate = new Date(new Date().setHours(12, 0, 0, 0));
 let selectedStudentsForAssign = new Set();
 let importErrors = [];
 let isUploadCardVisible = false;
-let isFetecActive = localStorage.getItem('isFetecActive') === null ? true : localStorage.getItem('isFetecActive') === 'true';
+let isFetecActive = false;
 let currentLab = 'steam';
 let allAssignments = [];
 let assignmentsMap = new Map();
@@ -50,6 +50,22 @@ function getLocalDateKey(date = new Date()) {
   return date.getFullYear() + '-' +
     String(date.getMonth() + 1).padStart(2, '0') + '-' +
     String(date.getDate()).padStart(2, '0');
+}
+
+async function loadSystemConfig() {
+  try {
+    const { data, error } = await _supabase
+      .from('configuracoes_sistema')
+      .select('ativo')
+      .eq('chave', 'fetec_ativo')
+      .maybeSingle();
+
+    if (error) throw error;
+    isFetecActive = Boolean(data?.ativo);
+  } catch (err) {
+    console.error("Erro ao carregar configurações:", err);
+    isFetecActive = false;
+  }
 }
 
 // =====================================================================
@@ -251,6 +267,7 @@ function showLoginScreen() {
       }
 
       aplicarSessaoUsuario(data.session.user.email);
+      await loadSystemConfig();
       showToast(`Bem-vindo! Modo: ${getLabLabel()}`, "success");
       await refreshData();
       switchScreen('management');
@@ -270,6 +287,14 @@ function showLoginScreen() {
 
       showLoading("Validando código FETEC...");
       try {
+        await loadSystemConfig();
+        if (!isFetecActive) {
+          hideLoading();
+          showToast("O módulo FETEC está desativado no momento.", "error");
+          showLoginScreen();
+          return;
+        }
+
         const { data, error } = await _supabase.auth.signInWithPassword({
           email: 'fetec@lab.local',
           password: code
@@ -378,7 +403,10 @@ function switchScreen(s) {
 
 async function handleLogout() {
   try {
-    await _supabase.auth.signOut();
+    await Promise.all([
+      _supabase.auth.signOut(),
+      loadSystemConfig()
+    ]);
   } catch (err) {
     console.error("Erro ao encerrar sessão:", err);
   }
@@ -900,7 +928,7 @@ async function deleteStudent(id) {
 }
 
 async function deleteAllStudents() {
-  if (!confirm("⚠️ ATENÇÃO: Isso apagará TODOS os 2 mil alunos do sistema. Você tem certeza?")) return;
+  if (!confirm("⚠️ ATENÇÃO: Isso apagará TODOS os alunos do sistema. Você tem certeza?")) return;
   if (!confirm("ESTA AÇÃO NÃO PODE SER DESFEITA. Apagar tudo agora?")) return;
 
   showToast("Limpando banco de dados...", "info");
@@ -1059,11 +1087,39 @@ function toggleUploadCard() {
   }
 }
 
-function toggleFetecSystem(active) {
-  isFetecActive = active;
-  localStorage.setItem('isFetecActive', active);
-  showToast(active ? "Sistema FETEC Ativado" : "Sistema FETEC Ocultado", "info");
-  renderManagementScreen();
+async function toggleFetecSystem(active) {
+  const valorAnterior = isFetecActive;
+  showLoading(active ? "Ativando módulo FETEC..." : "Desativando módulo FETEC...");
+
+  try {
+    const { error } = await _supabase
+      .from('configuracoes_sistema')
+      .upsert(
+        {
+          chave: 'fetec_ativo',
+          ativo: Boolean(active),
+          atualizado_em: new Date().toISOString()
+        },
+        { onConflict: 'chave' }
+      );
+
+    if (error) throw error;
+
+    isFetecActive = Boolean(active);
+    showToast(
+      isFetecActive
+        ? "Módulo FETEC ativado para todos os dispositivos!"
+        : "Módulo FETEC desativado para todos os dispositivos!",
+      "info"
+    );
+  } catch (err) {
+    console.error("Erro ao salvar status FETEC:", err);
+    isFetecActive = valorAnterior;
+    showToast("Erro ao atualizar status da FETEC no banco.", "error");
+  } finally {
+    hideLoading();
+    renderManagementScreen();
+  }
 }
 
 async function handleExcelUpload() {
@@ -1251,7 +1307,7 @@ async function togglePresence(ra, val) {
 }
 
 // =====================================================================
-// 6. MÓDULO FETEC: AVALIAÇÃO
+// 6. MÓDULO FETEC: AVALIAÇÃO (COM CRITÉRIOS DO 8º ANO DE CIÊNCIAS)
 // =====================================================================
 function renderEvaluationScreen() {
   currentScreen = 'evaluation';
@@ -3151,16 +3207,39 @@ async function debugSupabase() {
     console.table(data);
   }
 
-  console.log("🧠 2. Estado atual:", { currentLab, currentUser, totalAssignments: allAssignments.length, mapSize: assignmentsMap.size });
+  console.log("🧠 2. Estado atual:", {
+    currentLab,
+    currentUser,
+    isFetecActive,
+    totalAssignments: allAssignments.length,
+    mapSize: assignmentsMap.size
+  });
   console.log("👥 3. IDs dos alunos selecionados no Modal:", Array.from(selectedStudentsForAssign));
 }
 
 window.onload = async () => {
   try {
-    const { data: { session } } = await _supabase.auth.getSession();
+    const [, sessionResult] = await Promise.all([
+      loadSystemConfig(),
+      _supabase.auth.getSession()
+    ]);
+
+    const session = sessionResult?.data?.session;
 
     if (session && session.user) {
       aplicarSessaoUsuario(session.user.email);
+
+      // Se for avaliador externo e a FETEC foi desligada, encerra a sessão
+      if (!currentUser.includes('admin') && !isFetecActive) {
+        await _supabase.auth.signOut();
+        isAuthenticated = false;
+        currentUser = null;
+        showLoginScreen();
+        hideLoading();
+        showToast("O módulo FETEC está desativado no momento.", "info");
+        return;
+      }
+
       await refreshData();
 
       if (currentUser && currentUser.includes('admin')) {
