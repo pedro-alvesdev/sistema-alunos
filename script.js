@@ -97,6 +97,23 @@ async function refreshData() {
 
   try {
     if (progressEl) progressEl.innerText = "Carregando dados em paralelo...";
+    const isAdmin = currentUser && currentUser.includes('admin');
+
+    if (!isAdmin) {
+      const [assignments, students] = await Promise.all([
+        fetchTablePaginated('lab_assignments', 'ra_aluno, disciplina, lado, grupo'),
+        fetchTablePaginated('students', 'id, ra, nome_aluno, sede, serie, nome_turma, parte_sala, grupo')
+      ]);
+
+      allAssignments = assignments;
+      rebuildAssignmentsMap();
+      allStudents = students;
+
+      if (currentScreen === 'evaluation') applyEvalList();
+      showToast("Sincronização concluída!", "success");
+      return;
+    }
+
     const dKey = selectedDate.toISOString().split('T')[0];
 
     const [
@@ -163,9 +180,20 @@ function showLoginScreen() {
         </div>
 
         <form id="login-form" class="space-y-4 mb-8">
-          <label class="text-xs text-slate-500 uppercase font-bold">Administração</label>
-          <input type="password" id="access-code" required maxlength="6" inputmode="numeric"
-            oninput="this.value = this.value.replace(/[^0-9]/g, '')"
+          <div class="flex items-center justify-between">
+            <label class="text-xs text-slate-500 uppercase font-bold">Administração</label>
+            <div class="flex bg-slate-900 p-1 rounded-lg border border-slate-700 text-[10px] font-bold">
+              <label class="cursor-pointer">
+                <input type="radio" name="admin-lab" value="maker" checked class="hidden peer">
+                <span class="px-2.5 py-1 rounded block text-slate-400 peer-checked:bg-blue-600 peer-checked:text-white transition-all">🛠️ Maker</span>
+              </label>
+              <label class="cursor-pointer">
+                <input type="radio" name="admin-lab" value="ciencias" class="hidden peer">
+                <span class="px-2.5 py-1 rounded block text-slate-400 peer-checked:bg-emerald-600 peer-checked:text-white transition-all">🧪 Ciências</span>
+              </label>
+            </div>
+          </div>
+          <input type="password" id="access-code" required minlength="6"
             class="w-full p-4 border-2 border-slate-700 bg-slate-900 rounded-lg text-center text-2xl tracking-widest font-mono text-white"
             placeholder="••••••">
           <button type="submit" class="w-full py-4 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-all">
@@ -174,48 +202,85 @@ function showLoginScreen() {
         </form>
 
         ${isFetecActive ? `
-          <div class="relative flex py-5 items-center">
+          <div class="relative flex py-4 items-center">
             <div class="flex-grow border-t border-slate-700"></div>
             <span class="flex-shrink mx-4 text-slate-500 text-xs uppercase italic">ou avalie um projeto</span>
             <div class="flex-grow border-t border-slate-700"></div>
           </div>
-          <div class="space-y-4">
-            <button onclick="startPublicEvaluation()" class="w-full py-4 rounded-lg font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/20">
+          <form id="fetec-login-form" class="space-y-3">
+            <label class="text-xs text-emerald-400 uppercase font-bold block">Código da FETEC (Avaliadores)</label>
+            <input type="password" id="fetec-code" required minlength="6"
+              class="w-full p-3 border-2 border-slate-700 bg-slate-900 rounded-lg text-center text-xl tracking-widest font-mono text-white focus:border-emerald-500 outline-none"
+              placeholder="Código do dia">
+            <button type="submit" class="w-full py-4 rounded-lg font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/20">
               ⭐ Avaliar FETEC
             </button>
-          </div>
+          </form>
         ` : ''}
       </div>
     </div>`;
 
-  const form = document.getElementById('login-form');
-  form.onsubmit = async (e) => {
+  // Login Administrador
+  document.getElementById('login-form').onsubmit = async (e) => {
     e.preventDefault();
-    const code = document.getElementById('access-code').value;
+    const code = document.getElementById('access-code').value.trim();
+    const selectedLab = document.querySelector('input[name="admin-lab"]:checked').value;
+    const email = selectedLab === 'maker' ? 'maker@lab.local' : 'ciencias@lab.local';
 
-    if (code === '123456' || code === '456789') {
-      isAuthenticated = true;
+    showLoading("Validando acesso...");
+    const { data, error } = await _supabase.auth.signInWithPassword({ email, password: code });
 
-      if (code === '123456') {
-        currentLab = 'maker';
-        currentUser = 'admin_maker';
-      } else {
-        currentLab = 'ciencias';
-        currentUser = 'admin_ciencias';
+    if (error || !data.session) {
+      hideLoading();
+      showToast("Código inválido!", "error");
+      return;
+    }
+
+    aplicarSessaoUsuario(data.session.user.email);
+    showToast(`Bem-vindo! Modo: ${currentLab.toUpperCase()}`, "success");
+    await refreshData();
+    switchScreen('management');
+  };
+
+  // Login Avaliador FETEC (código único do dia)
+  const fetecForm = document.getElementById('fetec-login-form');
+  if (fetecForm) {
+    fetecForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const code = document.getElementById('fetec-code').value.trim();
+
+      showLoading("Validando código FETEC...");
+      const { data, error } = await _supabase.auth.signInWithPassword({
+        email: 'fetec@lab.local',
+        password: code
+      });
+
+      if (error || !data.session) {
+        hideLoading();
+        showToast("Código da FETEC inválido!", "error");
+        return;
       }
 
-      sessionStorage.setItem('isAuth', 'true');
-      sessionStorage.setItem('currentLab', currentLab);
-      sessionStorage.setItem('userRole', currentUser);
-
-      showToast(`Bem-vindo! Modo: ${currentLab.toUpperCase()}`, "success");
-
+      aplicarSessaoUsuario(data.session.user.email);
+      showToast("Acesso de Avaliação FETEC liberado!", "success");
       await refreshData();
-      switchScreen('management');
-    } else {
-      showToast("Código inválido!", "error");
-    }
-  };
+      renderEvaluationScreen();
+    };
+  }
+}
+
+function aplicarSessaoUsuario(email) {
+  isAuthenticated = true;
+  if (email === 'maker@lab.local') {
+    currentLab = 'maker';
+    currentUser = 'admin_maker';
+  } else if (email === 'ciencias@lab.local') {
+    currentLab = 'ciencias';
+    currentUser = 'admin_ciencias';
+  } else {
+    currentLab = 'maker';
+    currentUser = 'avaliador_fetec_full';
+  }
 }
 
 function showLoading(msg = "Sincronizando Laboratório...") {
@@ -240,20 +305,7 @@ function hideLoading() {
   }, 200);
 }
 
-async function startPublicEvaluation() {
-  isAuthenticated = true;
-  currentUser = 'avaliador_fetec_full';
 
-  showToast("Modo Avaliação com permissão de edição ativado", "info");
-
-  try {
-    await refreshData();
-    renderEvaluationScreen();
-  } catch (err) {
-    console.error("Erro ao iniciar:", err);
-    showToast("Erro ao carregar dados.", "error");
-  }
-}
 
 function renderNavigationHeader() {
   const config = defaultConfig;
@@ -295,7 +347,8 @@ function switchScreen(s) {
   else if (s === 'tracking') renderTrackingScreen();
 }
 
-function handleLogout() {
+async function handleLogout() {
+  await _supabase.auth.signOut();
   sessionStorage.clear();
 
   isAuthenticated = false;
@@ -3029,17 +3082,18 @@ async function debugSupabase() {
   console.log("👥 3. IDs dos alunos que você selecionou no Modal:", Array.from(selectedStudentsForAssign));
 }
 
-window.onload = () => {
-  const isAuth = sessionStorage.getItem('isAuth');
+window.onload = async () => {
+  const { data: { session } } = await _supabase.auth.getSession();
 
-  if (isAuth === 'true') {
-    isAuthenticated = true;
-    currentLab = sessionStorage.getItem('currentLab') || 'maker';
-    currentUser = sessionStorage.getItem('userRole') || 'admin_maker';
+  if (session && session.user) {
+    aplicarSessaoUsuario(session.user.email);
+    await refreshData();
 
-    refreshData().then(() => {
+    if (currentUser.includes('admin')) {
       switchScreen('management');
-    });
+    } else {
+      renderEvaluationScreen();
+    }
   } else {
     showLoginScreen();
     hideLoading();
