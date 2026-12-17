@@ -1,0 +1,295 @@
+/* --- BASE --- */
+body {
+  box-sizing: border-box;
+  font-family: 'Inter', 'Segoe UI', sans-serif;
+}
+
+/* --- NOTIFICAÇÕES (TOAST) --- */
+.toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  padding: 16px 24px;
+  border-radius: 8px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  z-index: 1000;
+  color: #ffffff;
+  animation: slideIn 0.3s ease-out;
+}
+
+@keyframes slideIn {
+  from {
+    transform: translateX(400px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+/* --- SWITCH (TOGGLE) --- */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 60px;
+  height: 34px;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: #ccc;
+  transition: 0.4s;
+  border-radius: 34px;
+}
+
+.slider:before {
+  position: absolute;
+  content: "";
+  height: 26px;
+  width: 26px;
+  left: 4px;
+  bottom: 4px;
+  background-color: white;
+  transition: 0.4s;
+  border-radius: 50%;
+}
+
+input:checked + .slider {
+  background-color: #10b981;
+}
+
+input:checked + .slider:before {
+  transform: translateX(26px);
+}
+
+/* --- CALENDÁRIO POPUP --- */
+.calendar-popup {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 100;
+  background: white;
+  padding: 20px;
+  border-radius: 12px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+}
+
+.calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.calendar-day {
+  padding: 10px;
+  text-align: center;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: all 0.2s;
+}
+
+.calendar-day:hover {
+  background-color: #f3f4f6;
+}
+
+.calendar-day.selected {
+  background-color: #6366f1;
+  color: white;
+  font-weight: bold;
+}
+
+.calendar-day.today {
+  border: 2px solid #6366f1;
+}
+
+/* --- BARRA DE PROGRESSO E MODAIS --- */
+.progress-bar {
+  width: 100%;
+  background-color: #e2e8f0;
+  border-radius: 999px;
+  height: 8px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  transition: width 0.3s ease;
+}
+
+.modal-backdrop {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+#student-modal > div,
+#assign-room-modal > div {
+  max-height: 95vh;
+  overflow-y: auto;
+  width: 95%;
+  margin: auto;
+}
+
+/* --- BARRA DE ROLAGEM E TABELAS --- */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #475569;
+  border-radius: 10px;
+}
+
+td {
+  max-width: 300px;
+  white-space: normal;
+  word-wrap: break-word;
+  vertical-align: top;
+}
+
+#student-list table {
+  width: 98%;
+  table-layout: auto;
+}
+
+/* --- RESPONSIVIDADE --- */
+@media (max-width: 640px) {
+  .min-h-full {
+    padding: 12px 8px !important;
+  }
+  .rounded-xl {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+  td,
+  th {
+    padding-left: 4px !important;
+    padding-right: 4px !important;
+    font-size: 13px !important;
+  }
+}
+
+/* --- IMPRESSÃO --- */
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white !important;
+    color: black !important;
+  }
+  .bg-slate-900,
+  .bg-slate-800 {
+    background: transparent !important;
+    border: 1px solid #ddd !important;
+    color: black !important;
+  }
+  .text-white,
+  .text-blue-400,
+  .text-emerald-400 {
+    color: black !important;
+  }
+}
+
+/* --- TELA DE CARREGAMENTO --- */
+#loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: #0f172a;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transition: opacity 0.5s ease;
+}
+
+/* --- LOADER UIVERSE --- */
+.loader {
+  position: relative;
+  width: 120px;
+  height: 90px;
+  margin: 0 auto;
+}
+
+.loader:before {
+  content: "";
+  position: absolute;
+  bottom: 30px;
+  left: 50px;
+  height: 30px;
+  width: 30px;
+  border-radius: 50%;
+  background: #3b82f6;
+  animation: loading-bounce 0.5s ease-in-out infinite alternate;
+}
+
+.loader:after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 0;
+  height: 7px;
+  width: 45px;
+  border-radius: 4px;
+  box-shadow: 0 5px 0 #334155, -35px 50px 0 #334155, -70px 95px 0 #334155;
+  animation: loading-step 1s ease-in-out infinite;
+}
+
+@keyframes loading-bounce {
+  0% {
+    transform: scale(1, 0.7);
+  }
+  40% {
+    transform: scale(0.8, 1.2);
+  }
+  60% {
+    transform: scale(1, 1);
+  }
+  100% {
+    bottom: 140px;
+  }
+}
+
+@keyframes loading-step {
+  0% {
+    box-shadow: 0 10px 0 rgba(0, 0, 0, 0),
+      0 10px 0 #334155,
+      -35px 50px 0 #334155,
+      -70px 90px 0 #334155;
+  }
+  100% {
+    box-shadow: 0 10px 0 #334155,
+      -35px 50px 0 #334155,
+      -70px 90px 0 #334155,
+      -70px 90px 0 rgba(0, 0, 0, 0);
+  }
+}
+
+.loader-text {
+  margin-top: 20px;
+  color: #f8fafc;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.loader-sub {
+  color: #64748b;
+  font-size: 11px;
+  margin-top: 8px;
+}
