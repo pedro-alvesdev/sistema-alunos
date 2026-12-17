@@ -1,0 +1,2706 @@
+// --- CONFIGURAÇÃO SUPABASE ---
+const SUPABASE_URL = 'https://nuhkdkiukqrlhdvnaiel.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_2Rd5khY_SUm3vBA3u5ZsHw_ps50tcTK';
+const _supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+
+// --- ESTADO GLOBAL ---
+let allStudents = [];
+let allAttendances = [];
+let filteredStudents = [];
+let filteredAttendances = [];
+let editingStudent = null;
+let isAuthenticated = false;
+let currentUser = 'admin';
+let currentScreen = 'management';
+let selectedDate = new Date(new Date().setHours(0, 0, 0, 0));
+let selectedStudentsForAssign = new Set();
+let importErrors = [];
+let isUploadCardVisible = false; // Começa oculto por padrão
+// Verifica se a FETEC está ativa (padrão é true se for a primeira vez)
+let isFetecActive = localStorage.getItem('isFetecActive') === null ? true : localStorage.getItem('isFetecActive') === 'true';
+let currentLab = 'maker'; // Padrão
+let allAssignments = [];  // Guardará os dados da nova tabela 'lab_assignments'
+let allProjects = [];
+let allStages = [];
+let selectedAdminProjectId = null;
+let allProgress = [];
+
+const defaultConfig = {
+  page_title: "Laboratório Maker",
+  filter_title: "Filtros",
+  student_list_title: "Lista de Alunos",
+  background_color: "#0f172a",
+  card_color: "#1e293b",
+  text_color: "#e2e8f0",
+  primary_button_color: "#3b82f6",
+  secondary_button_color: "#475569",
+  font_size: 16
+};
+
+// --- CARREGAMENTO DE DADOS (VERSÃO SINCRONIZADA TOTAL) ---
+// --- CARREGAMENTO DE DADOS (VERSÃO SINCRONIZADA TOTAL E SEM LIMITES) ---
+async function refreshData() {
+    showLoading("Sincronizando Banco de Dados...");
+    const progressEl = document.getElementById('loader-progress');
+
+    try {
+        // 1. BUSCA DE VÍNCULOS (LAB_ASSIGNMENTS) - COM PAGINAÇÃO INFINITA
+        progressEl.innerText = "Buscando grupos e lados...";
+        let allFetchedAssignments = [];
+        let pageAssign = 0;
+        const pageSizeAssign = 1000;
+        let lastAssignCount = 0;
+
+        do {
+            const { data: assignData, error: assignError } = await _supabase
+                .from('lab_assignments')
+                .select('*')
+                .range(pageAssign * pageSizeAssign, (pageAssign + 1) * pageSizeAssign - 1);
+
+            if (assignError) throw assignError;
+
+            allFetchedAssignments = allFetchedAssignments.concat(assignData);
+            lastAssignCount = assignData.length;
+            pageAssign++;
+        } while (lastAssignCount === pageSizeAssign);
+
+        allAssignments = allFetchedAssignments; // ATRIBUIÇÃO DOS VÍNCULOS COMPLETOS
+
+        // 2. BUSCA DE ALUNOS (PAGINAÇÃO)
+        let allFetchedStudents = [];
+        let page = 0;
+        const pageSize = 1000;
+        let lastCount = 0;
+
+        do {
+            const { data, error } = await _supabase
+                .from('students')
+                .select('*')
+                .range(page * pageSize, (page + 1) * pageSize - 1);
+
+            if (error) throw error;
+            allFetchedStudents = allFetchedStudents.concat(data);
+            lastCount = data.length;
+            page++;
+            progressEl.innerText = `Alunos carregados: ${allFetchedStudents.length}`;
+        } while (lastCount === pageSize);
+
+        allStudents = allFetchedStudents;
+
+        // 3. BUSCA DE FREQUÊNCIA
+        const dKey = selectedDate.toISOString().split('T')[0];
+        const { data: attData } = await _supabase
+            .from('attendance')
+            .select('*')
+            .eq('data_presenca', dKey);
+        allAttendances = attData || [];
+
+        // 3.5. BUSCA DE PROJETOS, ETAPAS E PROGRESSO
+        progressEl.innerText = "Carregando projetos estruturais...";
+        const { data: projData } = await _supabase.from('projetos').select('*');
+        allProjects = projData || [];
+
+        const { data: stageData } = await _supabase.from('etapas_projeto').select('*');
+        allStages = stageData || [];
+
+        const { data: progData } = await _supabase.from('progresso_equipes').select('*');
+        allProgress = progData || [];
+
+        // 4. ATUALIZAÇÃO DA INTERFACE
+        if (currentScreen === 'management') applyFilters();
+        else if (currentScreen === 'attendance') applyAttendanceFilters();
+        else if (currentScreen === 'evaluation') applyEvalList();
+
+        showToast("Sincronização concluída!", "success");
+    } catch (err) {
+        console.error("Erro crítico:", err);
+        showToast("Falha na sincronização", "error");
+    } finally {
+        setTimeout(() => hideLoading(), 500);
+    }
+}
+
+// --- INTERFACE: LOGIN ---
+function showLoginScreen() {
+  const config = defaultConfig;
+  const app = document.getElementById('app');
+  app.style.background = `linear-gradient(135deg, ${config.background_color}, #1e293b)`;
+
+  app.innerHTML = `
+    <div class="w-full h-full flex items-center justify-center p-4">
+      <div class="rounded-2xl shadow-2xl p-8 max-w-md w-full" style="background-color: ${config.card_color}">
+        <div class="text-center mb-8">
+          <h1 class="font-bold mb-2 text-white text-2xl">Laboratório Maker</h1>
+          <p class="text-sm text-slate-400">Portal de Avaliação e Gestão</p>
+        </div>
+
+        <form id="login-form" class="space-y-4 mb-8">
+          <label class="text-xs text-slate-500 uppercase font-bold">Administração</label>
+          <input type="password" id="access-code" required maxlength="6" inputmode="numeric" oninput="this.value = this.value.replace(/[^0-9]/g, '')" class="w-full p-4 border-2 border-slate-700 bg-slate-900 rounded-lg text-center text-2xl tracking-widest font-mono text-white" placeholder="••••••">
+          <button type="submit" class="w-full py-4 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-500 transition-all">🔓 Acessar Gestão</button>
+        </form>
+
+        ${isFetecActive ? `
+            <div class="relative flex py-5 items-center">
+                <div class="flex-grow border-t border-slate-700"></div>
+                <span class="flex-shrink mx-4 text-slate-500 text-xs uppercase italic">ou avalie um projeto</span>
+                <div class="flex-grow border-t border-slate-700"></div>
+            </div>
+            <div class="space-y-4">
+                <button onclick="startPublicEvaluation()" class="w-full py-4 rounded-lg font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-900/20">
+                    ⭐ Avaliar FETEC
+                </button>
+            </div>
+        ` : ''}
+      </div>
+    </div>`;
+
+  // Configura o evento de submit IMEDIATAMENTE após inserir o HTML
+  const form = document.getElementById('login-form');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const code = document.getElementById('access-code').value;
+
+    if (code === '123456' || code === '456789') {
+        isAuthenticated = true;
+
+        if (code === '123456') {
+            currentLab = 'maker';
+            currentUser = 'admin_maker';
+        } else {
+            currentLab = 'ciencias';
+            currentUser = 'admin_ciencias';
+        }
+
+        sessionStorage.setItem('isAuth', 'true');
+        sessionStorage.setItem('currentLab', currentLab);
+        sessionStorage.setItem('userRole', currentUser);
+
+        showToast(`Bem-vindo! Modo: ${currentLab.toUpperCase()}`, "success");
+
+        await refreshData();
+        switchScreen('management');
+    } else {
+        showToast("Código inválido!", "error");
+    }
+  };
+}
+
+function showLoading(msg = "Sincronizando Laboratório...") {
+    const overlay = document.getElementById('loading-overlay');
+    if (!overlay) return;
+    document.getElementById('loader-progress').innerText = msg;
+
+    overlay.style.display = "flex"; // Força a exibição
+    overlay.classList.remove('hidden');
+    setTimeout(() => { overlay.style.opacity = "1"; }, 10);
+}
+
+function hideLoading() {
+    const overlay = document.getElementById('loading-overlay');
+    if (!overlay) return;
+
+    overlay.style.opacity = "0";
+    setTimeout(() => {
+        overlay.classList.add('hidden');
+        overlay.style.display = "none"; // Remove do caminho dos cliques
+    }, 500);
+}
+
+async function startPublicEvaluation() {
+    // Mudamos isAuthenticated para true para que o sistema libere os botões de interface
+    // mas mantemos o currentUser diferente para saber que é um avaliador externo
+    isAuthenticated = true;
+    currentUser = 'avaliador_fetec_full';
+
+    showToast("Modo Avaliação com permissão de edição ativado", "info");
+
+    try {
+        await refreshData();
+        // Você pode escolher abrir direto na avaliação ou na gestão
+        renderEvaluationScreen();
+    } catch (err) {
+        console.error("Erro ao iniciar:", err);
+        showToast("Erro ao carregar dados.", "error");
+    }
+}
+
+// --- INTERFACE: HEADER & NAVEGAÇÃO ---
+function renderNavigationHeader() {
+    const config = defaultConfig;
+    // Se não estiver autenticado como admin, mostra apenas o botão de Sair
+    const isAdmin = isAuthenticated === true;
+
+    return `
+        <header class="mb-8">
+            <div class="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 mb-6">
+                <div>
+                    <h1 class="font-bold text-white text-3xl">${config.page_title}</h1>
+                    <p class="text-emerald-400 text-xs font-bold uppercase tracking-wider">${isAdmin ? 'Modo Administrador' : 'Módulo de Avaliação FETEC'}</p>
+                </div>
+                <button onclick="handleLogout()" class="px-4 py-2 rounded-lg font-semibold text-white bg-slate-700 hover:bg-slate-600 border border-slate-600">🚪 Sair / Voltar</button>
+            </div>
+
+          ${isAdmin ? `
+<div class="flex flex-wrap gap-2 sm:gap-3">
+    <button onclick="switchScreen('management')" class="flex-1 min-w-[120px] px-4 py-3 rounded-lg font-semibold text-sm ${currentScreen === 'management' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'}">📊 Gestão</button>
+    <button onclick="switchScreen('attendance')" class="flex-1 min-w-[120px] px-4 py-3 rounded-lg font-semibold text-sm ${currentScreen === 'attendance' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'}">✅ Frequência</button>
+    <button onclick="switchScreen('tracking')" class="flex-1 min-w-[120px] px-4 py-3 rounded-lg font-semibold text-sm ${currentScreen === 'tracking' ? 'bg-purple-600 text-white' : 'bg-slate-800 text-slate-400'}">📍 Acompanhamento</button>
+
+    ${isFetecActive ? `
+        <button onclick="switchScreen('evaluation')" class="flex-1 min-w-[120px] px-4 py-3 rounded-lg font-semibold text-sm ${currentScreen === 'evaluation' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'}">⭐ FETEC</button>
+        <button onclick="switchScreen('results')" class="flex-1 min-w-[120px] px-4 py-3 rounded-lg font-semibold text-sm ${currentScreen === 'results' ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-400'}">📈 Resultados</button>
+    ` : ''}
+</div>
+` : ''}
+        </header>`;
+}
+
+function getStudentAssignment(ra) {
+    if (!ra) return { lado: null, grupo: null };
+
+    return allAssignments.find(a =>
+        String(a.ra_aluno).trim() === String(ra).trim() &&
+        String(a.disciplina).toLowerCase() === String(currentLab).toLowerCase()
+    ) || { lado: null, grupo: null };
+}
+
+function switchScreen(s) {
+    currentScreen = s;
+
+    // Limpa o conteúdo anterior para evitar sobreposição
+    document.getElementById('app').innerHTML = '';
+
+    if (s === 'management') {
+        renderManagementScreen();
+    } else if (s === 'attendance') {
+        renderAttendanceScreen();
+    } else if (s === 'evaluation') {
+        renderEvaluationScreen();
+    } else if (s === 'results') {
+        renderResultsScreen();
+    } else if (s === 'tracking') {
+        renderTrackingScreen(); // CHAMA A NOVA TELA
+    }
+}
+
+async function updateDateFromPicker(val) {
+    if (val) {
+        // Criamos a data usando os componentes ano, mês e dia separadamente
+        // Isso garante que o navegador use o fuso horário local e não o UTC
+        const [ano, mes, dia] = val.split('-').map(Number);
+        selectedDate = new Date(ano, mes - 1, dia, 12, 0, 0); // Define meio-dia para evitar erros de virada de dia
+
+        showToast("Carregando data...", "info");
+        await refreshData();
+        renderAttendanceScreen();
+    }
+}
+
+async function loadEvaluatorsList() {
+    const { data, error } = await _supabase
+        .from('evaluations_fetec')
+        .select('nome_professor');
+
+    if (error) return;
+
+    // Filtra apenas nomes únicos e remove nulos
+    const uniqueNames = [...new Set(data.map(item => item.nome_professor))].filter(Boolean).sort();
+
+    const datalist = document.getElementById('evaluators-list');
+    if (datalist) {
+        datalist.innerHTML = uniqueNames.map(nome => `<option value="${nome}">`).join('');
+    }
+}
+
+async function renderResultsScreen() {
+    currentScreen = 'results';
+    const app = document.getElementById('app');
+
+    app.innerHTML = `
+        <div class="min-h-full p-4 md:p-8">
+            <div class="max-w-7xl mx-auto">
+                ${renderNavigationHeader()}
+
+                <div class="flex bg-slate-900 p-1 rounded-xl border border-slate-700 mb-6 no-print shadow-lg">
+                    <button onclick="currentLab='maker'; generateRanking();"
+                        class="flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${currentLab === 'maker' ? 'bg-blue-600 text-white' : 'text-slate-500 hover:text-slate-300'}">
+                        RANKING MAKER
+                    </button>
+                    <button onclick="currentLab='ciencias'; generateRanking();"
+                        class="flex-1 py-2 rounded-lg text-[10px] font-black transition-all ${currentLab === 'ciencias' ? 'bg-emerald-600 text-white' : 'text-slate-500 hover:text-slate-300'}">
+                        RANKING CIÊNCIAS
+                    </button>
+                </div>
+
+                <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 mb-6 shadow-xl no-print">
+                    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Sede</label>
+                            <select id="res-sede" onchange="updateResultFilters(); generateRanking()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Série</label>
+                            <select id="res-serie" onchange="updateResultFilters(); generateRanking()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Turma</label>
+                            <select id="res-turma" onchange="updateResultFilters(); generateRanking()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500">
+                                <option value="todos">Todas as Turmas</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Lado</label>
+                            <select id="res-lado" onchange="generateRanking()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500">
+                                <option value="todos">Todos os Lados</option>
+                                <option value="A">Lado A</option>
+                                <option value="B">Lado B</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Grupo</label>
+                            <select id="res-grupo" onchange="generateRanking()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500">
+                                <option value="todos">Todos os Grupos</option>
+                            </select>
+                        </div>
+                        <div class="flex items-end">
+
+<button onclick="exportResultsToExcel()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2 rounded-lg text-xs transition-all shadow-lg shadow-emerald-900/20">
+    📊 Exportar
+</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="results-content" class="space-y-8">
+                    <div class="text-center py-20">
+                        <div class="loader-spinner mx-auto mb-4"></div>
+                        <p class="text-slate-500 italic text-sm">Organizando dados do ranking...</p>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+
+    populateInitialResultFilters();
+}
+
+function populateInitialResultFilters() {
+    const sedes = [...new Set(allStudents.map(s => s.sede))].filter(Boolean).sort();
+    const sedeSelect = document.getElementById('res-sede');
+
+    if (sedeSelect) {
+        sedeSelect.innerHTML = sedes.map(s => `<option value="${s}">${s}</option>`).join('');
+    }
+
+    updateResultFilters(); // Popula séries e turmas com base na primeira sede
+    setTimeout(() => generateRanking(), 100);
+}
+
+function updateResultFilters() {
+    const sedeSel = document.getElementById('res-sede');
+    const serieSel = document.getElementById('res-serie');
+    const turmaSel = document.getElementById('res-turma');
+    const grupoSel = document.getElementById('res-grupo');
+
+    if (!sedeSel || !serieSel || !turmaSel || !grupoSel) return;
+
+    const s = sedeSel.value;
+    const sr = serieSel.value;
+    const turmaAtual = turmaSel.value;
+    const grupoAtual = grupoSel.value;
+
+    // 1. Filtra alunos pela sede
+    let listaFiltrada = allStudents.filter(x => x.sede === s);
+    const series = [...new Set(listaFiltrada.map(x => x.serie))].filter(Boolean).sort();
+
+    // Atualiza o select de Séries
+    const serieAnterior = sr;
+    serieSel.innerHTML = series.map(x => `<option value="${x}">${x}</option>`).join('');
+    if (series.includes(serieAnterior)) {
+        serieSel.value = serieAnterior;
+    } else if (series.length > 0) {
+        serieSel.value = series[0];
+    }
+
+    // 2. Filtra alunos pela Sede E Série atualizadas
+    const srAtual = serieSel.value;
+    listaFiltrada = listaFiltrada.filter(x => x.serie === srAtual);
+
+    // Extrai e atualiza as Turmas
+    const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].filter(Boolean).sort();
+
+    turmaSel.innerHTML = '<option value="todos">Todas as Turmas</option>' +
+                         turmas.map(t => `<option value="${t}">${t}</option>`).join('');
+
+    if (turmas.includes(turmaAtual)) {
+        turmaSel.value = turmaAtual;
+    }
+
+    // 3. Atualiza os Grupos baseados na turma selecionada
+    let listaTurma = listaFiltrada;
+    if (turmaSel.value !== 'todos') {
+        listaTurma = listaFiltrada.filter(x => x.nome_turma === turmaSel.value);
+    }
+
+    const grupos = [...new Set(listaTurma.map(x => {
+        const assign = getStudentAssignment(x.ra);
+        return assign.grupo;
+    }))].filter(Boolean).sort((a, b) => a - b);
+
+    grupoSel.innerHTML = '<option value="todos">Todos os Grupos</option>' +
+                         grupos.map(g => `<option value="${g}">Grupo ${g}</option>`).join('');
+
+    if (grupos.map(String).includes(String(grupoAtual))) {
+        grupoSel.value = grupoAtual;
+    }
+}
+
+async function generateRanking() {
+    const sede = document.getElementById('res-sede').value;
+    const serie = document.getElementById('res-serie').value;
+    const turmaFiltro = document.getElementById('res-turma').value;
+    const ladoFiltro = document.getElementById('res-lado').value;
+    const grupoFiltro = document.getElementById('res-grupo').value; // NOVO FILTRO
+    const container = document.getElementById('results-content');
+
+    if (!sede || !serie) return;
+
+    container.innerHTML = `
+        <div class="text-center py-20">
+            <div class="loader"></div>
+            <p class="text-slate-500 italic mt-8">Consolidando resultados filtrados...</p>
+        </div>`;
+
+    try {
+        let query = _supabase.from('evaluations_fetec').select('*')
+            .eq('sede', sede)
+            .eq('serie', serie)
+            .eq('disciplina', currentLab);
+
+        if (turmaFiltro !== 'todos') {
+            query = query.eq('nome_turma', turmaFiltro);
+        }
+
+        let { data: evals, error } = await query;
+
+        if (error) throw error;
+        if (!evals || evals.length === 0) {
+            container.innerHTML = `<p class="text-center py-20 text-slate-500 italic">Nenhuma avaliação encontrada para os filtros selecionados.</p>`;
+            return;
+        }
+
+        // --- INÍCIO DA CORREÇÃO: FILTRO DE DESDUPLICAÇÃO ---
+        // 1. Ordena da mais recente para a mais antiga
+        evals.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+
+        const evalsUnicos = [];
+        const controleDuplicidade = new Set();
+
+        evals.forEach(e => {
+            // Cria uma chave única juntando o Projeto + Nome do Professor
+            const projetoChave = e.ra_aluno ? e.ra_aluno : `G|${e.sede}|${e.nome_turma}|${e.lado}|${e.grupo}`;
+            const profChave = `${projetoChave}|${e.nome_professor}`;
+
+            // Se ainda não vimos essa combinação (é a nota mais nova), nós guardamos
+            if (!controleDuplicidade.has(profChave)) {
+                controleDuplicidade.add(profChave);
+                evalsUnicos.push(e);
+            }
+        });
+
+        // Substitui a lista suja pela limpa
+        evals = evalsUnicos;
+        // --- FIM DA CORREÇÃO ---
+
+        // --- FILTROS DE LADO E GRUPO APLICADOS NOS DADOS OBTIDOS ---
+        if (ladoFiltro !== 'todos') {
+            evals = evals.filter(e => e.lado === ladoFiltro);
+        }
+        if (grupoFiltro !== 'todos') {
+            evals = evals.filter(e => String(e.grupo) === String(grupoFiltro));
+        }
+
+        const processado = {};
+
+        evals.forEach(e => {
+            const key = e.ra_aluno ? e.ra_aluno : `GRUPO|${e.sede}|${e.nome_turma}|${e.lado}|${e.grupo}`;
+
+            if (!processado[key]) {
+                let identificacao = "";
+
+                if (e.ra_aluno) {
+                    const aluno = allStudents.find(s => String(s.ra) === String(e.ra_aluno));
+                    identificacao = aluno ? aluno.nome_aluno : `RA: ${e.ra_aluno}`;
+                } else {
+                    // Pega apenas os alunos DESTA sala exata
+                    const alunosDaTurma = allStudents.filter(s =>
+                        s.sede === e.sede &&
+                        s.serie === e.serie &&
+                        s.nome_turma === e.nome_turma
+                    );
+
+                    // Dentro desta sala, quem é deste grupo e lado?
+                    const integrantes = alunosDaTurma.filter(s => {
+                        const assign = getStudentAssignment(s.ra);
+                        return String(assign.grupo) === String(e.grupo) && assign.lado === e.lado;
+                    }).map(s => s.nome_aluno).sort().join(', ');
+
+                    identificacao = `
+                        <div class="flex flex-col">
+                            <span class="text-white font-bold uppercase tracking-tight">Lado ${e.lado || '?'} - Grupo ${e.grupo || '?'}</span>
+                            <span class="text-[9px] text-slate-500 italic leading-tight">${integrantes || 'Nenhum aluno atribuído'}</span>
+                        </div>`;
+                }
+
+                processado[key] = {
+                    key: key,
+                    nome: identificacao,
+                    avaliacoes: [],
+                    turma: e.nome_turma,
+                    apto: false
+                };
+            }
+
+            const n1 = parseFloat(e.nota_oralidade) || 0;
+            const n2 = parseFloat(e.nota_postura) || 0;
+            const n3 = parseFloat(e.nota_dominio) || 0;
+
+            processado[key].avaliacoes.push((n1 + n2 + n3) / 3);
+            if (e.apto_fetec) processado[key].apto = true;
+        });
+
+        const rankingFinal = Object.values(processado).map(obj => {
+            const soma = obj.avaliacoes.reduce((acc, n) => acc + n, 0);
+            obj.mediaFinal = soma / obj.avaliacoes.length;
+            return obj;
+        }).sort((a, b) => b.mediaFinal - a.mediaFinal);
+        window.lastRankingData = rankingFinal;
+
+        const listaAptos = rankingFinal.filter(r => r.apto === true);
+        const listaGeral = rankingFinal.filter(r => r.apto !== true);
+
+        let htmlFinal = '';
+        if (listaAptos.length > 0) htmlFinal += renderTabelaRanking(listaAptos, `🌟 Selecionados FETEC`, "border-amber-500/30 bg-amber-500/5", "text-amber-400");
+        if (listaGeral.length > 0) htmlFinal += renderTabelaRanking(listaGeral, `📊 Classificação Geral`, "border-slate-700 bg-slate-900/50", "text-slate-400");
+
+        container.innerHTML = htmlFinal || `<p class="text-center py-20 text-slate-500 italic">Nenhum aluno/grupo restou após os filtros.</p>`;
+
+    } catch (err) {
+        console.error("Erro no Ranking:", err);
+        showToast("Erro ao processar ranking", "error");
+    }
+}
+
+// Função auxiliar para gerar o HTML das tabelas (mantém o código limpo)
+function renderTabelaRanking(dados, titulo, bordaEstilo, textoEstilo) {
+    return `
+        <div class="rounded-2xl border ${bordaEstilo} p-5 mb-8 shadow-2xl overflow-hidden">
+            <h3 class="${textoEstilo} font-black text-[10px] uppercase tracking-[0.2em] mb-4 flex justify-between items-center">
+                <span>${titulo}</span>
+                <span class="opacity-40">${dados.length} itens</span>
+            </h3>
+            <div class="overflow-x-auto custom-scrollbar">
+                <table class="w-full text-left text-xs border-collapse">
+                    <thead>
+                        <tr class="text-slate-500 border-b border-slate-800">
+                            <th class="p-3 w-10 text-center">#</th>
+                            <th class="p-3">Equipe / Aluno</th>
+                            <th class="p-3 text-center">Turma</th>
+                            <th class="p-3 text-right">Média</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-800/50">
+                        ${dados.map((r, idx) => `
+                            <tr class="hover:bg-white/5 transition-colors">
+                                <td class="p-3 text-center font-mono opacity-40">${idx + 1}º</td>
+                                <td class="p-3">
+                                    <button onclick="showEvaluationLog('${r.key}')" class="text-left group block">
+                                        <div class="font-bold text-white uppercase group-hover:text-blue-400 transition-colors">${r.nome}</div>
+                                        <div class="text-[9px] text-blue-500 opacity-0 group-hover:opacity-100 transition-opacity">🔍 Clique para ver notas dos jurados</div>
+                                    </button>
+                                </td>
+                                <td class="p-3 text-center text-slate-400 italic font-medium">${r.turma}</td>
+                                <td class="p-3 text-right font-black text-sm ${textoEstilo}">${r.mediaFinal.toFixed(2)}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    `;
+}
+
+function renderManagementScreen() {
+    const config = defaultConfig;
+    const app = document.getElementById('app');
+    const isMaker = (currentLab === 'maker');
+
+    // Define a cor de fundo (Azul para Ciências, Slate para Maker)
+    app.style.background = isMaker
+        ? `linear-gradient(135deg, ${config.background_color}, #1e293b)`
+        : `linear-gradient(135deg, #0c4a6e, #0f172a)`;
+
+    app.innerHTML = `
+        <div class="min-h-full p-4 md:p-8">
+          <div class="max-w-7xl mx-auto">
+            ${renderNavigationHeader()}
+            <div class="flex justify-end mb-4 no-print">
+                ${isMaker ? `
+                    <div class="bg-slate-800/50 p-2 rounded-lg border border-slate-700 flex items-center gap-3 shadow-lg">
+                        <span class="text-[10px] uppercase font-bold text-slate-400">Módulo FETEC</span>
+                        <label class="switch scale-75">
+                            <input type="checkbox" onchange="toggleFetecSystem(this.checked)" ${isFetecActive ? 'checked' : ''}>
+                            <span class="slider"></span>
+                        </label>
+                    </div>` : `<div class="bg-blue-900/20 p-2 px-4 rounded-lg border border-blue-800/30 text-blue-400 text-[10px] uppercase font-black tracking-widest italic">Modo Ciências Ativo</div>`}
+            </div>
+            <div class="rounded-xl shadow-lg p-6 mb-6" style="background-color: ${config.card_color}">
+              <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+                ${renderFilterSelects('management')}
+              </div>
+              <input type="text" id="search-nome" oninput="applyFilters()" placeholder="🔎 Buscar por Nome..." class="w-full p-3 rounded-lg bg-slate-900 border border-slate-600 text-white">
+            </div>
+            <div class="rounded-xl shadow-lg p-6" style="background-color: ${config.card_color}">
+              <div class="flex justify-between items-center mb-6">
+                <h2 class="font-semibold text-white text-xl uppercase">👥 Lista ${currentLab} (<span id="student-count">0</span>)</h2>
+                <div class="flex flex-wrap gap-2">
+    <button onclick="exportStudentListToExcel()" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg text-sm font-medium transition-all">📊 Exportar</button>
+    <button onclick="openAssignRoomModal()" class="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm font-medium">🏫 Atribuir</button>
+    ${isMaker ? `
+        <button onclick="openAdminProjectsModal()" class="bg-purple-600 hover:bg-purple-500 text-white px-4 py-2 rounded-lg text-sm transition-all shadow-lg">⚙️ Projetos</button>
+        <button onclick="openAddModal()" class="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm">➕ Aluno</button>
+    ` : ''}
+</div>
+              </div>
+              <div id="student-list" class="w-full overflow-x-auto custom-scrollbar"></div>
+            </div>
+          </div>
+        </div>
+        ${renderModals()}`;
+
+    updateFilterOptions('management');
+    renderStudentList();
+}
+
+function renderEvalCard(titulo, ra, grupo, lado, membros = "") {
+    // Agora o ID do card junta o grupo e o lado para não dar conflito!
+    const id = ra || `g${grupo}-${lado}`;
+
+    const criterios = [
+        { id: 'Oralidade', label: 'Oralidade' },
+        { id: 'Postura', label: 'Postura' },
+        { id: 'Dominio', label: 'Domínio e Transmissão' }
+    ];
+
+    return `
+        <div class="bg-slate-900 p-5 rounded-2xl border border-slate-700 hover:border-emerald-500/50 transition-all shadow-lg relative overflow-hidden" id="card-${id}">
+            <div class="absolute top-0 right-0 bg-emerald-600/20 px-4 py-2 rounded-bl-2xl border-b border-l border-emerald-500/30">
+                <span class="text-[10px] text-emerald-400 font-black uppercase block leading-none">Média</span>
+                <span id="live-media-${id}" class="text-xl font-black text-emerald-400 leading-none">0.0</span>
+            </div>
+
+            <div class="flex flex-col mb-4 border-b border-slate-800 pb-3 pr-16">
+                <div class="flex justify-between items-center">
+                    <h3 class="text-lg font-bold text-white leading-tight">${titulo}</h3>
+                    <span class="bg-slate-800 text-slate-400 text-[9px] px-2 py-1 rounded font-bold uppercase">${ra ? 'Individual' : 'Coletivo'}</span>
+                </div>
+                ${membros ? `<p class="text-slate-500 text-[11px] mt-1 italic leading-tight">${membros}</p>` : ''}
+            </div>
+
+            <div class="space-y-3">
+                ${criterios.map(c => `
+                    <div class="flex justify-between items-center bg-slate-800/40 p-3 rounded-lg border border-slate-700/50">
+                        <label class="text-slate-300 text-xs font-medium">${c.label}</label>
+                        <input type="number"
+                            id="nota-${id}-${c.id}"
+                            step="0.1" min="0" max="10"
+                            placeholder="0.0"
+                            oninput="calculateLiveMedia('${id}')"
+                            class="eval-input-${id} w-20 bg-slate-950 border border-slate-600 rounded-lg text-center text-emerald-400 font-black text-lg p-2 outline-none focus:border-emerald-500">
+                    </div>
+                `).join('')}
+            </div>
+
+            <div class="mt-5 space-y-3">
+                <textarea id="obs-${id}" placeholder="Observações e feedback pedagógico..."
+                    class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-white text-xs h-20 outline-none focus:border-blue-500 resize-none"></textarea>
+
+                <div class="flex items-center justify-between bg-slate-800/60 p-3 rounded-xl border border-slate-700">
+                    <span class="text-white text-xs font-bold">Projeto Apto FETEC?</span>
+                    <input type="checkbox" id="apto-${id}" class="w-5 h-5 accent-emerald-500 cursor-pointer">
+                </div>
+
+                <button onclick="saveFetecEval('${ra}', '${grupo}', '${lado}', '${id}')"
+                    class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-4 rounded-xl transition-all shadow-lg shadow-emerald-900/20 text-sm uppercase tracking-widest">
+                    💾 Salvar Avaliação
+                </button>
+            </div>
+        </div>
+    `;
+}
+
+function applyEvalList() {
+    const sede = document.getElementById('ev-sede').value;
+    const serie = document.getElementById('ev-serie').value;
+    const turma = document.getElementById('ev-turma').value;
+    const lado = document.getElementById('ev-lado').value;
+    const grupoSel = document.getElementById('ev-grupo').value;
+    const cont = document.getElementById('eval-container');
+
+    if (!cont) return;
+
+    cont.innerHTML = '';
+
+    if (!sede || !serie || !turma) {
+        cont.innerHTML = `<div class="col-span-full text-center py-20 bg-slate-900/50 rounded-2xl border border-dashed border-slate-700">
+            <p class="text-white font-bold text-lg">Aguardando Filtros</p>
+            <p class="text-slate-500 text-sm mt-2">Selecione <b>Sede, Série e Turma</b>.</p>
+        </div>`;
+        return;
+    }
+
+    let listaBase = allStudents.filter(s => s.sede === sede && s.serie === serie && s.nome_turma === turma);
+
+    const listaComVinculo = listaBase.map(aluno => {
+        const vinculo = allAssignments.find(a =>
+            a.ra_aluno === aluno.ra &&
+            a.disciplina === currentLab
+        ) || { lado: null, grupo: null };
+
+        return { ...aluno, currentLado: vinculo.lado, currentGrupo: vinculo.grupo };
+    });
+
+    let listaFiltrada;
+    if (lado === 'todos') {
+        listaFiltrada = listaComVinculo;
+    } else {
+        listaFiltrada = listaComVinculo.filter(s => s.currentLado === lado);
+    }
+
+    if (grupoSel !== 'todos') {
+        listaFiltrada = listaFiltrada.filter(s => String(s.currentGrupo) === grupoSel);
+    }
+
+    if (listaFiltrada.length === 0) {
+        cont.innerHTML = `<div class="col-span-full text-center py-20 bg-slate-900/50 rounded-2xl border border-dashed border-slate-700">
+            <p class="text-slate-500 italic text-sm">Nenhum aluno/grupo localizado.</p>
+        </div>`;
+        return;
+    }
+
+    if (serie.includes("6")) {
+        cont.innerHTML = listaFiltrada
+            .sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno))
+            .map(aluno => {
+                const infoGrupo = aluno.currentGrupo ? `Grupo ${aluno.currentGrupo}` : 'Sem Grupo';
+                const labelLado = aluno.currentLado ? `Lado ${aluno.currentLado}` : 'S/L';
+                // Enviamos currentLado como quarto parâmetro
+                return renderEvalCard(`${aluno.nome_aluno}`, aluno.ra, aluno.currentGrupo, aluno.currentLado, `${labelLado} | ${infoGrupo}`);
+            })
+            .join('');
+    } else {
+        // Agrupamos usando Lado E Grupo para isolar completamente
+        const gruposLado = {};
+
+        listaFiltrada.forEach(s => {
+            if (!s.currentGrupo || !s.currentLado) return;
+            const key = `${s.currentLado}-${s.currentGrupo}`;
+
+            if (!gruposLado[key]) {
+                gruposLado[key] = { lado: s.currentLado, grupo: s.currentGrupo, nomes: [] };
+            }
+            gruposLado[key].nomes.push(s.nome_aluno);
+        });
+
+        const chavesOrdenadas = Object.keys(gruposLado).sort();
+
+        if (chavesOrdenadas.length === 0 && currentLab === 'ciencias') {
+             cont.innerHTML = `<p class="col-span-full text-center py-10 text-slate-500 italic">Aguardando atribuição de grupos em Ciências...</p>`;
+             return;
+        }
+
+        cont.innerHTML = chavesOrdenadas.map(k => {
+            const g = gruposLado[k];
+            const integrantes = g.nomes.sort().join(', ');
+            return renderEvalCard(`LADO ${g.lado} - GRUPO ${g.grupo}`, null, g.grupo, g.lado, integrantes);
+        }).join('');
+    }
+
+    setTimeout(() => {
+        loadExistingEvaluations();
+    }, 200);
+}
+
+async function saveFetecEval(ra, grupo, ladoCard, cardId) {
+    // 1. CAPTURA E VALIDAÇÃO DO AVALIADOR
+    const profInput = document.getElementById('evaluator-name');
+    const prof = profInput ? profInput.value.trim() : "";
+
+    if (!prof || prof.length < 3) {
+        showToast("⚠️ Digite seu nome completo no topo da página!", "error");
+        if (profInput) profInput.focus();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+    }
+
+    // 2. VALIDAÇÃO DE NOTAS (0 A 10)
+    const inputs = document.querySelectorAll(`.eval-input-${cardId}`);
+    let notaInvalida = false;
+
+    inputs.forEach(i => {
+        const v = parseFloat(i.value.toString().replace(',', '.'));
+        if (isNaN(v) || v > 10 || v < 0) notaInvalida = true;
+    });
+
+    if (notaInvalida) {
+        showToast("⚠️ Notas inválidas! Use valores de 0 a 10.", "error");
+        return;
+    }
+
+    // 3. FEEDBACK VISUAL DE PROCESSAMENTO
+    const card = document.getElementById(`card-${cardId}`);
+    const btn = card.querySelector('button');
+    const originalBtnText = btn.innerText;
+
+    btn.disabled = true;
+    btn.innerText = "⏳ Sincronizando...";
+    card.style.opacity = "0.7";
+
+    // 4. TRATAMENTO DE NOTAS (Conversão segura de vírgula para ponto)
+    const getNotaLimpa = (sub) => {
+        const input = document.getElementById(`nota-${cardId}-${sub}`);
+        if (!input || !input.value) return 0;
+        const valor = parseFloat(input.value.toString().replace(',', '.'));
+        return isNaN(valor) ? 0 : valor;
+    };
+
+    // 5. MONTAGEM DOS DADOS
+    const sedeAtual = document.getElementById('ev-sede').value;
+    const serieAtual = document.getElementById('ev-serie').value;
+    const turmaAtual = document.getElementById('ev-turma').value;
+
+    // Pega o lado direto do CARD e não mais do select global
+    const ladoReal = (ladoCard && ladoCard !== 'null' && ladoCard !== 'undefined') ? ladoCard : null;
+
+    const payload = {
+        ra_aluno: (ra && ra !== 'null' && ra !== 'undefined') ? ra : null,
+        grupo: (grupo && grupo !== 'null' && grupo !== 'undefined') ? parseInt(grupo) : null,
+        lado: ladoReal, // <-- Correção principal aqui
+        nome_professor: prof,
+        disciplina: currentLab,
+        data_eval: new Date().toISOString().split('T')[0],
+
+        nota_oralidade: getNotaLimpa('Oralidade'),
+        nota_postura: getNotaLimpa('Postura'),
+        nota_dominio: getNotaLimpa('Dominio'),
+        nota_clareza: 0,
+        nota_transmissao: 0,
+
+        observacao: document.getElementById(`obs-${cardId}`).value,
+        apto_fetec: document.getElementById(`apto-${cardId}`).checked,
+        sede: sedeAtual,
+        serie: serieAtual,
+        nome_turma: turmaAtual,
+        usuario_sistema: currentUser
+    };
+
+    // 6. ENVIO AO SUPABASE (UPSERT)
+    try {
+        const { error: dbError } = await _supabase
+            .from('evaluations_fetec')
+            .upsert([payload], {
+                onConflict: 'nome_professor, ra_aluno, grupo, lado, nome_turma, disciplina, sede'
+            });
+
+        if (dbError) throw dbError;
+
+        showToast("✅ Avaliação Sincronizada!", "success");
+
+        // Feedback de sucesso no Card
+        card.classList.add('border-emerald-500/50');
+        card.style.opacity = "1";
+        btn.disabled = false;
+        btn.innerText = "🔄 Atualizar Nota";
+        btn.classList.replace('bg-emerald-600', 'bg-blue-600');
+
+        profInput.readOnly = true;
+        profInput.classList.add('bg-slate-800', 'text-slate-400');
+
+        focusNextCard(cardId);
+
+    } catch (error) {
+        console.error("Erro Supabase:", error);
+        showToast("❌ Erro ao salvar: " + error.message, "error");
+        btn.disabled = false;
+        btn.innerText = originalBtnText;
+        card.style.opacity = "1";
+    }
+}
+
+function focusNextCard(currentId) {
+    // 1. Obtém todos os cards de avaliação que estão na tela no momento
+    const allCards = Array.from(document.querySelectorAll('[id^="card-"]'));
+
+    // 2. Encontra o índice do card que acabou de ser salvo
+    const currentIndex = allCards.findIndex(card => card.id === `card-${currentId}`);
+
+    // 3. Verifica se existe um próximo card
+    if (currentIndex !== -1 && currentIndex < allCards.length - 1) {
+        const nextCard = allCards[currentIndex + 1];
+
+        // 4. Scroll Suave até o próximo card
+        nextCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+        // 5. Feedback Visual (Piscar levemente o próximo card)
+        nextCard.classList.add('ring-2', 'ring-blue-500', 'ring-offset-2', 'ring-offset-slate-900');
+        setTimeout(() => {
+            nextCard.classList.remove('ring-2', 'ring-blue-500');
+        }, 1000);
+
+        // 6. Foco no primeiro input de nota do próximo card
+        const firstInput = nextCard.querySelector('input[type="number"]');
+        if (firstInput) {
+            setTimeout(() => firstInput.focus(), 600); // Aguarda o scroll terminar
+        }
+    } else {
+        showToast("🎉 Fim da lista de avaliação!", "success");
+    }
+}
+
+// Salva os filtros atuais da avaliação no navegador
+function saveEvalFilters() {
+    const filters = {
+        sede: document.getElementById('ev-sede')?.value,
+        serie: document.getElementById('ev-serie')?.value,
+        turma: document.getElementById('ev-turma')?.value,
+        lado: document.getElementById('ev-lado')?.value,
+        grupo: document.getElementById('ev-grupo')?.value
+    };
+    localStorage.setItem(`lastEvalFilters_${currentLab}`, JSON.stringify(filters));
+}
+
+// Tenta restaurar os filtros salvos anteriormente
+function loadPersistentEvalFilters() {
+    const saved = localStorage.getItem(`lastEvalFilters_${currentLab}`);
+    if (!saved) return null;
+
+    try {
+        return JSON.parse(saved);
+    } catch (e) {
+        return null;
+    }
+}
+
+// --- TELA: FREQUÊNCIA ---
+function renderAttendanceScreen() {
+  const config = defaultConfig;
+  const app = document.getElementById('app');
+  app.innerHTML = `
+    <div class="min-h-full p-4 md:p-8">
+      <div class="max-w-7xl mx-auto">
+        ${renderNavigationHeader()}
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+         <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+<h2 class="text-white font-bold mb-4 text-sm">📅 Data da Frequência</h2>
+<div class="flex flex-col gap-2">
+    <input type="date"
+           id="date-input-picker"
+           value="${selectedDate.toISOString().split('T')[0]}"
+           onchange="updateDateFromPicker(this.value)"
+           class="w-full p-3 bg-blue-600 text-white rounded-lg font-bold text-center outline-none cursor-pointer border-none shadow-lg hover:bg-blue-500 transition-all">
+    <p class="text-slate-400 text-[10px] text-center">Clique acima para alterar o dia</p>
+</div>
+</div>
+            </div>
+            <div class="lg:col-span-2 bg-slate-800 p-6 rounded-xl border border-slate-700">
+                <h2 class="text-white font-bold mb-4">🔍 Filtrar Turma</h2>
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    ${renderFilterSelects('attendance')}
+                </div>
+            </div>
+        </div>
+
+        <div class="bg-slate-900 p-3 sm:p-4 rounded-xl border border-slate-700 flex justify-between items-center gap-2">
+
+            <h2 class="text-white font-bold text-xl">✅ Lista de Frequência (<span id="attendance-count">0</span>)</h2>
+            <button onclick="exportAttendanceToExcel()" class="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded-lg shadow-lg font-bold transition-all">📊 Exportar</button>
+          </div>
+          <div id="attendance-list" class="space-y-3"></div>
+        </div>
+      </div>
+    </div>
+    <div id="calendar-popup" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
+         <div class="calendar-popup bg-white p-6 rounded-2xl">
+            <div id="calendar-grid" class="calendar-grid"></div>
+            <button onclick="closeCalendarPopup()" class="mt-4 w-full py-2 bg-slate-200 rounded-lg">Fechar</button>
+         </div>
+    </div>`;
+  updateFilterOptions('attendance');
+  applyAttendanceFilters();
+}
+
+async function loadExistingEvaluations() {
+    const sede = document.getElementById('ev-sede').value;
+    const turma = document.getElementById('ev-turma').value;
+    const prof = document.getElementById('evaluator-name').value.trim();
+
+    if (!prof) return;
+
+    const { data, error } = await _supabase
+        .from('evaluations_fetec')
+        .select('*')
+        .eq('sede', sede)
+        .eq('nome_turma', turma)
+        .eq('nome_professor', prof)
+        .eq('disciplina', currentLab);
+
+    if (error) return;
+
+    if (data && data.length > 0) {
+        data.forEach(eval => {
+            // Agora o ID inclui o lado na hora de puxar os dados
+            const id = eval.ra_aluno || `g${eval.grupo}-${eval.lado}`;
+            const card = document.getElementById(`card-${id}`);
+
+            if (card) {
+                const inputO = document.getElementById(`nota-${id}-Oralidade`);
+                const inputP = document.getElementById(`nota-${id}-Postura`);
+                const inputD = document.getElementById(`nota-${id}-Dominio`);
+
+                if (inputO) inputO.value = eval.nota_oralidade;
+                if (inputP) inputP.value = eval.nota_postura;
+                if (inputD) inputD.value = eval.nota_dominio;
+
+                document.getElementById(`obs-${id}`).value = eval.observacao || '';
+                document.getElementById(`apto-${id}`).checked = eval.apto_fetec;
+
+                const btn = card.querySelector('button');
+                btn.innerText = "✅ Atualizar Avaliação";
+                btn.classList.replace('bg-emerald-600', 'bg-blue-600');
+                card.classList.add('border-blue-500/50');
+
+                // Dispara o cálculo da média logo após injetar as notas do banco!
+                calculateLiveMedia(id);
+            }
+        });
+    }
+}
+
+function calculateLiveMedia(cardId) {
+    const inputs = document.querySelectorAll(`.eval-input-${cardId}`);
+    let soma = 0;
+    let preenchidos = 0;
+    let temErro = false;
+
+    inputs.forEach(input => {
+        let val = parseFloat(input.value.toString().replace(',', '.'));
+
+        if (val > 10) {
+            temErro = true;
+            input.classList.add('bg-red-900/50', 'border-red-500', 'text-red-200');
+        } else {
+            input.classList.remove('bg-red-900/50', 'border-red-500', 'text-red-200');
+            if (!isNaN(val)) {
+                soma += val;
+                preenchidos++;
+            }
+        }
+    });
+
+    const display = document.getElementById(`live-media-${cardId}`);
+    if (display) {
+        if (temErro) {
+            display.innerText = "!!";
+            display.className = "text-xl font-black text-red-500 animate-bounce";
+        } else {
+            // DIVISOR ALTERADO PARA 3
+            const media = preenchidos > 0 ? (soma / 3) : 0;
+            display.innerText = media.toFixed(1);
+
+            if (media >= 9) display.className = "text-xl font-black text-yellow-400 leading-none";
+            else if (media < 5 && media > 0) display.className = "text-xl font-black text-red-400 leading-none";
+            else display.className = "text-xl font-black text-emerald-400 leading-none";
+        }
+    }
+}
+
+function toggleUploadCard() {
+    isUploadCardVisible = !isUploadCardVisible;
+    const content = document.getElementById('upload-content');
+    const icon = document.getElementById('upload-icon');
+    const badge = document.getElementById('upload-status-badge');
+
+    if (isUploadCardVisible) {
+        content.classList.remove('hidden');
+        icon.style.transform = 'rotate(180deg)';
+        badge.innerText = 'Ativo';
+        badge.classList.replace('bg-slate-700', 'bg-blue-600');
+        badge.classList.replace('text-slate-400', 'text-white');
+    } else {
+        content.classList.add('hidden');
+        icon.style.transform = 'rotate(0deg)';
+        badge.innerText = 'Oculto';
+        badge.classList.replace('bg-blue-600', 'bg-slate-700');
+        badge.classList.replace('text-white', 'text-slate-400');
+    }
+}
+
+function toggleFetecSystem(active) {
+    isFetecActive = active;
+    localStorage.setItem('isFetecActive', active);
+    showToast(active ? "Sistema FETEC Ativado" : "Sistema FETEC Ocultado", "info");
+
+    // Pequeno delay para o usuário ver o switch mudar antes de recarregar
+    setTimeout(() => {
+        location.reload();
+    }, 500);
+}
+
+function renderEvaluationScreen() {
+    currentScreen = 'evaluation';
+    const app = document.getElementById('app');
+
+    // Define as cores baseadas no laboratório selecionado para feedback visual
+    const themeColor = currentLab === 'maker' ? 'border-blue-500' : 'border-emerald-500';
+    const bgColor = currentLab === 'maker' ? 'bg-blue-600' : 'bg-emerald-600';
+
+    app.innerHTML = `
+        <div class="min-h-full p-4 md:p-8">
+            <div class="max-w-7xl mx-auto">
+                ${renderNavigationHeader()}
+
+                <div class="flex bg-slate-900 p-1 rounded-xl border border-slate-700 mb-6 no-print shadow-2xl">
+                    <button onclick="currentLab='maker'; renderEvaluationScreen();"
+                        class="flex-1 py-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-2 ${currentLab === 'maker' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
+                        🛠️ LABORATÓRIO MAKER
+                    </button>
+                    <button onclick="currentLab='ciencias'; renderEvaluationScreen();"
+                        class="flex-1 py-3 rounded-lg text-xs font-black transition-all flex items-center justify-center gap-2 ${currentLab === 'ciencias' ? 'bg-emerald-600 text-white shadow-lg' : 'text-slate-500 hover:text-slate-300'}">
+                        🧪 LAB. CIÊNCIAS
+                    </button>
+                </div>
+
+                <div class="bg-slate-800 p-6 rounded-xl border ${themeColor} mb-6 space-y-6 shadow-xl transition-colors duration-500">
+                    <div class="flex flex-col md:flex-row justify-between items-center gap-4 border-b border-slate-700 pb-4">
+                        <h2 class="text-white font-bold text-xl flex items-center gap-2">
+                            <span class="${bgColor} w-2 h-6 rounded-full"></span>
+                            Painel do Avaliador - <span class="uppercase">${currentLab}</span>
+                        </h2>
+                        <div class="w-full md:w-72">
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Seu Nome (Avaliador)</label>
+                            <input type="text" id="evaluator-name" list="evaluators-list"
+                                onchange="saveEvaluatorLocal(this.value); applyEvalList();"
+                                placeholder="Digite ou selecione..."
+                                class="w-full p-3 bg-slate-900 border border-slate-700 rounded-lg text-white text-sm focus:border-blue-500 outline-none transition-all">
+                            <datalist id="evaluators-list"></datalist>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Sede</label>
+                            <select id="ev-sede" onchange="updateEvalFilters(); saveEvalFilters();" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Série</label>
+                            <select id="ev-serie" onchange="updateEvalFilters(); saveEvalFilters();" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Turma</label>
+                            <select id="ev-turma" onchange="updateEvalFilters(); saveEvalFilters();" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Lado</label>
+                            <select id="ev-lado" onchange="applyEvalList(); saveEvalFilters();" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500">
+                                <option value="todos">Todos</option>
+                                <option value="A">Lado A</option>
+                                <option value="B">Lado B</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Grupo</label>
+                            <select id="ev-grupo" onchange="applyEvalList(); saveEvalFilters();" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-blue-500"></select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="eval-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    </div>
+            </div>
+        </div>`;
+
+    populateInitialEvalFilters();
+    initEvaluatorField();
+}
+
+function populateInitialEvalFilters() {
+    const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
+    const series = [...new Set(allStudents.map(s => s.serie))].sort();
+
+    document.getElementById('ev-sede').innerHTML = sedes.map(s => `<option value="${s}">${s}</option>`).join('');
+    document.getElementById('ev-serie').innerHTML = series.map(s => `<option value="${s}">${s}</option>`).join('');
+
+    // Tenta carregar filtros persistentes
+    const lastFilters = loadPersistentEvalFilters();
+    if (lastFilters) {
+        if (sedes.includes(lastFilters.sede)) document.getElementById('ev-sede').value = lastFilters.sede;
+        if (series.includes(lastFilters.serie)) document.getElementById('ev-serie').value = lastFilters.serie;
+    }
+
+    updateEvalFilters(); // Dispara o preenchimento de turmas e grupos
+
+    // Se houver filtros salvos para turma, lado e grupo, aplica-os após o updateEvalFilters
+    if (lastFilters) {
+        setTimeout(() => {
+            const tSel = document.getElementById('ev-turma');
+            if (Array.from(tSel.options).some(opt => opt.value === lastFilters.turma)) {
+                tSel.value = lastFilters.turma;
+            }
+            document.getElementById('ev-lado').value = lastFilters.lado || 'todos';
+            document.getElementById('ev-grupo').value = lastFilters.grupo || 'todos';
+            applyEvalList();
+        }, 100);
+    }
+}
+
+// Salva o nome no navegador e atualiza a lista global
+function saveEvaluatorLocal(nome) {
+    if (nome) {
+        localStorage.setItem('lastEvaluatorName', nome);
+    }
+}
+
+// Carrega o nome salvo anteriormente e busca a lista do banco
+async function initEvaluatorField() {
+    const savedName = localStorage.getItem('lastEvaluatorName');
+    const input = document.getElementById('evaluator-name');
+
+    if (savedName && input) {
+        input.value = savedName;
+    }
+
+    await loadEvaluatorsList();
+}
+
+function updateEvalFilters() {
+    const s = document.getElementById('ev-sede').value;
+    const sr = document.getElementById('ev-serie').value;
+
+    // 1. Filtra a base de alunos conforme Sede e Série selecionadas
+    const listaFiltrada = allStudents.filter(x => x.sede === s && x.serie === sr);
+
+    // 2. Extrai Turmas e Grupos Únicos desta combinação
+    const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].sort();
+    const grupos = [...new Set(listaFiltrada.filter(x => x.grupo).map(x => x.grupo))].sort((a, b) => a - b);
+
+    // 3. Atualiza o Select de Turmas
+    const selectTurma = document.getElementById('ev-turma');
+    const turmaAnterior = selectTurma.value; // Tenta manter a turma se ela ainda existir na nova série
+
+    selectTurma.innerHTML = turmas.map(t => `<option value="${t}">${t}</option>`).join('');
+
+    // Se a turma selecionada antes ainda existe na nova série, mantém. Senão, pega a primeira.
+    if (turmas.includes(turmaAnterior)) {
+        selectTurma.value = turmaAnterior;
+    }
+
+    // 4. Atualiza o Select de Grupos
+    document.getElementById('ev-grupo').innerHTML = '<option value="todos">Todos os Grupos</option>' +
+                                                     grupos.map(g => `<option value="${g}">Grupo ${g}</option>`).join('');
+
+    // 5. Atualiza a lista de cards na tela
+    applyEvalList();
+}
+
+// --- COMPONENTES REUTILIZÁVEIS ---
+function renderFilterSelects(context) {
+    const prefix = context === 'management' ? 'filter' : 'attendance-filter';
+    return `
+        <div>
+            <label class="block text-slate-400 text-xs mb-1">Sede</label>
+            <select id="${prefix}-sede" onchange="apply${context === 'management' ? '' : 'Attendance'}Filters()" class="w-full p-2 rounded bg-slate-900 text-white border border-slate-600"><option value="todos">Todas</option></select>
+        </div>
+        <div>
+            <label class="block text-slate-400 text-xs mb-1">Série</label>
+            <select id="${prefix}-serie" onchange="apply${context === 'management' ? '' : 'Attendance'}Filters()" class="w-full p-2 rounded bg-slate-900 text-white border border-slate-600"><option value="todos">Todas</option></select>
+        </div>
+        <div>
+            <label class="block text-slate-400 text-xs mb-1">Turma</label>
+            <select id="${prefix}-turno" onchange="apply${context === 'management' ? '' : 'Attendance'}Filters()" class="w-full p-2 rounded bg-slate-900 text-white border border-slate-600"><option value="todos">Todas</option></select>
+        </div>
+        ${context === 'management' ? `
+        <div>
+            <label class="block text-slate-400 text-xs mb-1">Lado</label>
+            <select id="filter-parte-sala" onchange="applyFilters()" class="w-full p-2 rounded bg-slate-900 text-white border border-slate-600">
+                <option value="todos">Todos</option><option value="A">Lado A</option><option value="B">Lado B</option><option value="nao-atribuido">Não Atribuído</option>
+            </select>
+        </div>` : ''}`;
+}
+
+function renderModals() {
+    return `
+    <div id="student-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70">
+        <div class="bg-slate-800 p-8 rounded-2xl w-full max-w-2xl border border-slate-600 text-white">
+            <h3 id="modal-title" class="text-2xl font-bold mb-6">Adicionar Aluno</h3>
+            <form id="student-form" onsubmit="handleStudentSubmit(event)" class="grid grid-cols-2 gap-4">
+    <div class="col-span-2"><label class="text-xs">Nome Completo</label><input id="m-nome" class="w-full p-2 bg-slate-900 rounded border border-slate-600" required></div>
+    <div class="col-span-2 sm:col-span-1"><label class="text-xs">RA</label><input id="m-ra" class="w-full p-2 bg-slate-900 rounded border border-slate-600" required></div>
+
+    <div><label class="text-xs">Sede</label>
+        <select id="m-sede" class="w-full p-2 bg-slate-900 rounded border border-slate-600" required></select>
+    </div>
+    <div><label class="text-xs">Série</label>
+        <select id="m-serie" class="w-full p-2 bg-slate-900 rounded border border-slate-600" required></select>
+    </div>
+    <div><label class="text-xs">Turma</label>
+        <select id="m-turma" class="w-full p-2 bg-slate-900 rounded border border-slate-600" required></select>
+    </div>
+
+    <div><label class="text-xs">Lado (A/B)</label><select id="m-parte" class="w-full p-2 bg-slate-900 rounded border border-slate-600"><option value="">Nenhum</option><option value="A">A</option><option value="B">B</option></select></div>
+    <div><label class="text-xs">Grupo</label><input id="m-grupo" type="number" class="w-full p-2 bg-slate-900 rounded border border-slate-600"></div>
+    <div class="col-span-2 flex gap-2 mt-4">
+        <button type="submit" class="flex-1 bg-blue-600 py-3 rounded-lg font-bold">SALVAR</button>
+        <button type="button" onclick="closeStudentModal()" class="flex-1 bg-slate-700 py-3 rounded-lg">CANCELAR</button>
+    </div>
+</form>
+        </div>
+    </div>
+
+    <div id="assign-room-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80">
+        <div class="bg-slate-800 p-6 rounded-2xl w-full max-w-4xl border border-slate-600 max-h-[90vh] overflow-y-auto">
+            <h3 class="text-white text-2xl font-bold mb-4">🏫 Atribuição em Massa</h3>
+            <div id="assign-list" class="space-y-2 mb-6 max-h-60 overflow-y-auto p-2 bg-slate-900 rounded"></div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-700/30 p-4 rounded-xl">
+                <div>
+                    <p class="text-white text-sm mb-2">Definir Lado:</p>
+                    <div class="flex gap-2">
+                        <button onclick="massAssign('parte_sala', 'A')" class="flex-1 bg-blue-600 text-white py-2 rounded">Lado A</button>
+                        <button onclick="massAssign('parte_sala', 'B')" class="flex-1 bg-blue-600 text-white py-2 rounded">Lado B</button>
+                    </div>
+                </div>
+                <div>
+                    <p class="text-white text-sm mb-2">Definir Grupo:</p>
+                    <div class="flex gap-2">
+                        <input id="mass-group-val" type="number" class="w-20 p-2 bg-slate-900 text-white rounded" placeholder="Ex: 1">
+                        <button onclick="massAssign('grupo', document.getElementById('mass-group-val').value)" class="flex-1 bg-green-600 text-white py-2 rounded">Atribuir Grupo</button>
+                    </div>
+                </div>
+            </div>
+            <button onclick="closeAssignRoomModal()" class="mt-6 w-full py-2 bg-slate-600 text-white rounded-lg">Fechar</button>
+        </div>
+    </div>
+    <div id="admin-projects-modal" class="hidden fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div class="bg-slate-800 p-6 rounded-2xl w-full max-w-5xl border border-slate-600 flex flex-col h-[85vh]">
+            <div class="flex justify-between items-center mb-4">
+                <h3 class="text-white text-2xl font-bold">⚙️ Configuração de Projetos (<span class="uppercase text-blue-400" id="admin-proj-lab"></span>)</h3>
+                <button onclick="closeAdminProjectsModal()" class="text-slate-400 hover:text-white text-2xl font-bold">✕</button>
+            </div>
+            <div class="flex-1 grid grid-cols-1 md:grid-cols-2 gap-6 overflow-hidden">
+                <div class="flex flex-col bg-slate-900 rounded-xl border border-slate-700 p-4 overflow-y-auto custom-scrollbar">
+    <h4 class="text-white font-bold mb-4 uppercase text-[10px] tracking-widest text-slate-400">1. Cadastrar Projetos</h4>
+    <div class="flex flex-col gap-2 mb-4">
+        <select id="new-project-serie" class="w-full p-3 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm outline-none focus:border-blue-500">
+            <option value="">Selecione a Série...</option>
+        </select>
+        <div class="flex gap-2">
+            <input type="text" id="new-project-name" placeholder="Ex: Carrinho Motorizado..." class="flex-1 p-3 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm outline-none focus:border-blue-500">
+            <button onclick="saveProject()" class="bg-blue-600 hover:bg-blue-500 text-white px-5 rounded-lg font-bold shadow-lg transition-all">+</button>
+        </div>
+    </div>
+    <div id="admin-project-list" class="space-y-2"></div>
+</div>
+
+                <div class="flex flex-col bg-slate-900 rounded-xl border border-slate-700 p-4 overflow-y-auto custom-scrollbar relative">
+                    <h4 class="text-white font-bold mb-4 uppercase text-[10px] tracking-widest text-slate-400">2. Etapas do Projeto Selecionado</h4>
+
+                    <div id="stage-empty-state" class="absolute inset-0 flex items-center justify-center bg-slate-900/90 z-10">
+                        <p class="text-slate-500 text-sm italic text-center px-8">Selecione um projeto na lista ao lado para editar suas etapas de construção.</p>
+                    </div>
+
+                    <div id="stage-creation-area" class="flex-1 flex flex-col">
+                        <p id="selected-project-title" class="text-emerald-400 font-bold mb-4 text-sm truncate"></p>
+                        <div class="flex gap-2 mb-4">
+                            <input type="number" id="new-stage-order" placeholder="Nº" min="1" class="w-16 p-3 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm text-center outline-none focus:border-emerald-500">
+                            <input type="text" id="new-stage-name" placeholder="Ex: Ideação, Montagem..." class="flex-1 p-3 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm outline-none focus:border-emerald-500">
+                            <button onclick="saveStage()" class="bg-emerald-600 hover:bg-emerald-500 text-white px-5 rounded-lg font-bold shadow-lg transition-all">+</button>
+                        </div>
+                        <div id="admin-stage-list" class="space-y-2 overflow-y-auto custom-scrollbar pr-2 pb-10"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    `;
+}
+
+async function showEvaluationLog(key) {
+    const modal = document.getElementById('log-modal');
+    const body = document.getElementById('log-table-body');
+    const title = document.getElementById('log-title');
+    const subtitle = document.getElementById('log-subtitle');
+
+    if (!modal) return console.error("Modal de log não encontrado!");
+
+    // Estado de carregamento
+    body.innerHTML = `<tr><td colspan="5" class="p-10 text-center italic text-slate-500">Buscando histórico de jurados...</td></tr>`;
+    modal.classList.remove('hidden');
+
+    try {
+        // 1. Identifica se a busca é por RA ou pela nossa nova chave de Grupo
+        const isGroup = key.includes('GRUPO|');
+        let query = _supabase.from('evaluations_fetec').select('*').eq('disciplina', currentLab);
+
+        if (isGroup) {
+            // Fatiamos a chave usando a barra vertical
+            const parts = key.split('|'); // ['GRUPO', Sede, Turma, Lado, GNum]
+            const sede = parts[1];
+            const turma = parts[2];
+            const lado = parts[3];
+            const grupoNum = parts[4];
+
+            query = query.eq('sede', sede)
+                         .eq('nome_turma', turma)
+                         .eq('lado', lado)
+                         .eq('grupo', grupoNum);
+        } else {
+            query = query.eq('ra_aluno', key);
+        }
+
+        const { data, error } = await query;
+
+        if (error) throw error;
+
+        if (!data || data.length === 0) {
+            body.innerHTML = `<tr><td colspan="5" class="p-10 text-center text-slate-500">Nenhum registro detalhado para este projeto.</td></tr>`;
+            return;
+        }
+
+        // --- INÍCIO DA CORREÇÃO: FILTRO APENAS A NOTA MAIS RECENTE POR PROFESSOR ---
+        data.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+
+        const dadosUnicos = [];
+        const professoresVistos = new Set();
+
+        data.forEach(ev => {
+            if (!professoresVistos.has(ev.nome_professor)) {
+                professoresVistos.add(ev.nome_professor);
+                dadosUnicos.push(ev);
+            }
+        });
+        // --- FIM DA CORREÇÃO ---
+
+        // 2. Atualiza cabeçalho do Modal
+        title.innerText = isGroup ? `Histórico: Grupo ${dadosUnicos[0].grupo} (${dadosUnicos[0].lado})` : `Histórico: ${dadosUnicos[0].ra_aluno}`;
+        subtitle.innerText = `${dadosUnicos[0].sede} | ${dadosUnicos[0].nome_turma}`;
+
+        // 3. Renderiza as linhas (Uma para cada professor limpo)
+        body.innerHTML = dadosUnicos.map(ev => {
+
+            // CONVERSÃO E CÁLCULO PARA 3 CRITÉRIOS
+            const nOral = parseFloat(ev.nota_oralidade) || 0;
+            const nPost = parseFloat(ev.nota_postura) || 0;
+            const nDom  = parseFloat(ev.nota_dominio) || 0;
+
+            const mediaIndiv = (nOral + nPost + nDom) / 3;
+
+            return `
+                <tr class="border-b border-slate-800/50 hover:bg-white/5 transition-colors">
+                    <td class="p-3">
+                        <span class="font-bold text-blue-400 block">${ev.nome_professor}</span>
+                        <span class="text-[9px] text-slate-500 uppercase tracking-tighter italic">Avaliador</span>
+                    </td>
+                    <td class="p-3">
+                        <div class="grid grid-cols-3 gap-2 text-[10px] font-mono text-slate-400 text-center">
+                            <div class="bg-slate-800 rounded p-1" title="Oralidade">O: ${nOral.toFixed(1)}</div>
+                            <div class="bg-slate-800 rounded p-1" title="Postura">P: ${nPost.toFixed(1)}</div>
+                            <div class="bg-slate-800 rounded p-1" title="Domínio">D: ${nDom.toFixed(1)}</div>
+                        </div>
+                    </td>
+                    <td class="p-3">
+                        <span class="text-sm font-black text-white bg-blue-600/20 border border-blue-500/30 px-2 py-1 rounded">
+                            ${mediaIndiv.toFixed(2)}
+                        </span>
+                    </td>
+                    <td class="p-3">
+                        <p class="text-[11px] text-slate-400 italic leading-snug max-w-xs break-words">
+                            ${ev.observacao || '<span class="opacity-20 text-[9px]">Nenhum comentário registrado.</span>'}
+                        </p>
+                    </td>
+                    <td class="p-3 text-center">
+                        ${ev.apto_fetec ?
+                            '<span class="text-amber-500 text-lg" title="Apto para FETEC">★</span>' :
+                            '<span class="text-slate-700" title="Não selecionado">☆</span>'}
+                    </td>
+                </tr>
+            `;
+        }).join('');
+
+    } catch (err) {
+        console.error("Erro no Histórico:", err);
+        body.innerHTML = `<tr><td colspan="5" class="p-10 text-center text-red-500 font-bold">Falha ao buscar os dados do histórico.</td></tr>`;
+    }
+}
+
+function closeLogModal() {
+    document.getElementById('log-modal').classList.add('hidden');
+}
+
+async function deleteStudent(id) {
+    if (!confirm("Tem certeza que deseja excluir este aluno?")) return;
+
+    const { error } = await _supabase
+        .from('students')
+        .delete()
+        .eq('id', id);
+
+    if (error) {
+        showToast("Erro ao excluir", "error");
+    } else {
+        showToast("Aluno removido", "success");
+        await refreshData();
+    }
+}
+
+function populateModalDropdowns(studentData = null) {
+    const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
+    const series = [...new Set(allStudents.map(s => s.serie))].sort();
+    const turmas = [...new Set(allStudents.map(s => s.nome_turma))].sort();
+
+    const fill = (id, list, selected) => {
+        const el = document.getElementById(id);
+        el.innerHTML = list.map(x => `<option value="${x}">${x}</option>`).join('');
+        if (selected) el.value = selected;
+    };
+
+    fill('m-sede', sedes, studentData?.sede);
+    fill('m-serie', series, studentData?.serie);
+    fill('m-turma', turmas, studentData?.nome_turma);
+}
+
+// --- FUNÇÃO PARA RENDERIZAR A LISTA DE FREQUÊNCIA ---
+function applyAttendanceFilters() {
+    // 1. Captura os valores selecionados nos filtros da frequência
+    const s = document.getElementById('attendance-filter-sede')?.value || 'todos';
+    const e = document.getElementById('attendance-filter-serie')?.value || 'todos';
+    const t = document.getElementById('attendance-filter-turno')?.value || 'todos';
+
+    // 2. Formata a data para a busca (YYYY-MM-DD)
+    const dKey = selectedDate.getFullYear() + '-' +
+                 String(selectedDate.getMonth() + 1).padStart(2, '0') + '-' +
+                 String(selectedDate.getDate()).padStart(2, '0');
+
+    // 3. ATUALIZA OS DROPDOWNS (ENCADEAMENTO)
+    updateFilterOptions('attendance', { sede: s, serie: e, turma: t });
+
+    // 4. FILTRA A LISTA DE ALUNOS QUE SERÁ EXIBIDA
+    const list = allStudents.filter(x => {
+        const mSede = s === 'todos' || x.sede === s;
+        const mSerie = e === 'todos' || x.serie === e;
+        const mTurma = t === 'todos' || x.nome_turma === t;
+        return mSede && mSerie && mTurma;
+    });
+
+    const countEl = document.getElementById('attendance-count');
+    if (countEl) countEl.innerText = list.length;
+
+    const cont = document.getElementById('attendance-list');
+    if (!cont) return;
+
+    if (list.length === 0) {
+        cont.innerHTML = `<p class="text-slate-500 text-center py-10">Nenhum aluno encontrado para os filtros selecionados.</p>`;
+        return;
+    }
+
+    // 5. RENDERIZA A LISTA NA TELA
+    cont.innerHTML = list.sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno)).map((x, index) => {
+        const att = allAttendances.find(a => a.ra === x.ra && a.data_presenca === dKey);
+        const present = att ? att.presente : true;
+        return `
+            <div class="bg-slate-900 p-4 rounded-xl border border-slate-700 flex justify-between items-center">
+                <div class="flex items-center gap-4">
+                    <span class="text-slate-600 font-mono font-bold w-6">${index + 1}</span>
+                    <div>
+                        <p class="text-white font-bold">${x.nome_aluno}</p>
+                        <p class="text-slate-500 text-xs">${x.nome_turma} | Lado: ${x.parte_sala || '-'}</p>
+                    </div>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" onchange="togglePresence('${x.ra}', this.checked)" ${present ? 'checked' : ''}>
+                    <span class="slider"></span>
+                </label>
+            </div>`;
+    }).join('');
+}
+
+// --- FUNÇÕES DE EXPORTAÇÃO PARA EXCEL ---
+function exportAttendanceToExcel() {
+    const dKey = selectedDate.toLocaleDateString('pt-BR');
+    const sede = document.getElementById('attendance-filter-sede')?.value || 'todos';
+    const serie = document.getElementById('attendance-filter-serie')?.value || 'todos';
+    const turno = document.getElementById('attendance-filter-turno')?.value || 'todos';
+
+    // Pega exatamente a lista que a tela está mostrando
+    const list = allStudents.filter(x => {
+        return (sede === 'todos' || x.sede === sede) &&
+               (serie === 'todos' || x.serie === serie) &&
+               (turno === 'todos' || x.nome_turma === turno);
+    }).sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno));
+
+    if (list.length === 0) return showToast("Nenhum dado para exportar", "error");
+
+    const excelData = list.map((s, index) => {
+        const att = allAttendances.find(a => a.ra === s.ra && a.data_presenca === selectedDate.toISOString().split('T')[0]);
+        const present = att ? att.presente : true;
+        return {
+            "Nº": index + 1,
+            "Nome do Aluno": s.nome_aluno,
+            "RA": s.ra,
+            "Turma": s.nome_turma,
+            "Sede": s.sede,
+            "Status": present ? "PRESENTE" : "AUSENTE"
+        };
+    });
+
+    const ws = XLSX.utils.json_to_sheet(excelData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Frequencia");
+    XLSX.writeFile(wb, `Frequencia_${currentLab}_${dKey.replace(/\//g, '-')}.xlsx`);
+}
+
+function exportResultsToExcel() {
+    if (!window.lastRankingData || window.lastRankingData.length === 0) {
+        return showToast("Nenhum ranking para exportar!", "error");
+    }
+
+    const excelData = window.lastRankingData.map((r, idx) => {
+        // Limpa o HTML injetado nos nomes dos grupos
+        const div = document.createElement('div');
+        div.innerHTML = r.nome;
+        const nomeLimpo = div.textContent || div.innerText || r.nome;
+
+        return {
+            "Classificação": (idx + 1) + "º",
+            "Equipe / Aluno": nomeLimpo.trim().replace(/\s+/g, ' '), // Remove quebras de linha
+            "Turma": r.turma,
+            "Média Final": parseFloat(r.mediaFinal.toFixed(2)),
+            "Status FETEC": r.apto ? "SELECIONADO" : "Classificação Geral"
+        };
+    });
+
+    const ws = XLSX.utils.json_to_sheet(excelData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Ranking");
+    XLSX.writeFile(wb, `Ranking_FETEC_${currentLab}.xlsx`);
+}
+
+function exportStudentListToExcel() {
+    if (filteredStudents.length === 0) return showToast("Nenhum dado para exportar", "error");
+
+    const excelData = filteredStudents.sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno)).map((s, index) => {
+        const assign = getStudentAssignment(s.ra);
+        return {
+            "Nº": index + 1,
+            "Nome do Aluno": s.nome_aluno,
+            "RA": s.ra,
+            "Sede": s.sede,
+            "Série": s.serie,
+            "Turma": s.nome_turma,
+            "Lado": assign.lado || "Sem Lado",
+            "Grupo": assign.grupo || "Sem Grupo"
+        };
+    });
+
+    const ws = XLSX.utils.json_to_sheet(excelData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Alunos");
+    XLSX.writeFile(wb, `Lista_Alunos_${currentLab}.xlsx`);
+}
+
+// --- LÓGICA DE NEGÓCIO (SUPABASE) ---
+async function handleExcelUpload() {
+  const file = document.getElementById('excel-upload').files[0];
+  if (!file) return showToast("Selecione um arquivo!", "error");
+
+  const btn = document.getElementById('upload-btn');
+  const prog = document.getElementById('import-progress');
+  const fill = document.getElementById('progress-fill');
+  const txt = document.getElementById('progress-text');
+
+  btn.disabled = true;
+  prog.classList.remove('hidden');
+
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    const data = new Uint8Array(e.target.result);
+    const workbook = XLSX.read(data, { type: 'array' });
+    const jsonData = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]]);
+
+    for (let i = 0; i < jsonData.length; i++) {
+      const row = jsonData[i];
+      const student = {
+        sede: String(row.SEDE || ''),
+        serie: String(row.SERIE || ''),
+        turno: String(row.TURNO || ''),
+        curso: String(row.CURSO || ''),
+        nome_turma: String(row.NOME_TURMA || ''),
+        ra: String(row.RA || ''),
+        nome_aluno: String(row.NOME_ALUNO || ''),
+        usuario: currentUser
+      };
+
+      await _supabase.from('students').upsert(student, { onConflict: 'ra' });
+
+      const pct = Math.round(((i + 1) / jsonData.length) * 100);
+      fill.style.width = pct + "%";
+      txt.innerText = `Importando: ${i + 1} de ${jsonData.length}`;
+    }
+    showToast("Sucesso!", "success");
+    await refreshData();
+    btn.disabled = false;
+    prog.classList.add('hidden');
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+async function handleStudentSubmit(e) {
+    e.preventDefault();
+    const ra = document.getElementById('m-ra').value;
+
+    try {
+        // 1. Atualiza dados básicos do aluno
+        const { error: errStudent } = await _supabase
+            .from('students')
+            .upsert({
+                nome_aluno: document.getElementById('m-nome').value,
+                ra: ra,
+                sede: document.getElementById('m-sede').value,
+                serie: document.getElementById('m-serie').value,
+                nome_turma: document.getElementById('m-turma').value
+            }, { onConflict: 'ra' });
+
+        if (errStudent) throw errStudent;
+
+        // 2. Atualiza o vínculo específico deste laboratório
+        const { error: errAssign } = await _supabase
+            .from('lab_assignments')
+            .upsert({
+                ra_aluno: String(ra).trim(),
+                disciplina: currentLab,
+                lado: document.getElementById('m-parte').value || null,
+                grupo: document.getElementById('m-grupo').value ? parseInt(document.getElementById('m-grupo').value) : null
+            }, { onConflict: 'ra_aluno,disciplina' });
+
+        if (errAssign) throw errAssign;
+
+        showToast("✅ Alterações salvas!", "success");
+        closeStudentModal();
+        await refreshData();
+    } catch (err) {
+        console.error(err);
+        showToast("Erro ao salvar informações", "error");
+    }
+}
+
+async function togglePresence(ra, val) {
+    const dKey = selectedDate.toISOString().split('T')[0];
+    const student = allStudents.find(x => x.ra === ra);
+    if (!student) return;
+
+    const { error } = await _supabase.from('attendance').upsert({
+        ra: ra,
+        data_presenca: dKey,
+        disciplina: currentLab, // REGISTRA O LAB ATUAL
+        presente: val,
+        nome_aluno: student.nome_aluno,
+        nome_turma: student.nome_turma,
+        usuario: currentUser
+    }, { onConflict: 'ra,data_presenca,disciplina' });
+
+    if (error) {
+        showToast("Erro ao salvar presença", "error");
+    } else {
+        // Atualiza memória local
+        const index = allAttendances.findIndex(a => a.ra === ra && a.data_presenca === dKey && a.disciplina === currentLab);
+        if (index !== -1) allAttendances[index].presente = val;
+        else allAttendances.push({ ra, data_presenca: dKey, disciplina: currentLab, presente: val });
+
+        showToast(`${val ? 'Presente' : 'Ausente'} em ${currentLab.toUpperCase()}`, "success");
+    }
+}
+
+// --- FUNÇÕES DE ATRIBUIÇÃO EM MASSA ---
+async function massAssign(field, value) {
+    if (selectedStudentsForAssign.size === 0) return alert("Selecione alunos!");
+    if (!value && field === 'grupo') return alert("Insira um grupo!");
+
+    showLoading("Gravando alterações...");
+
+    try {
+        const payloads = Array.from(selectedStudentsForAssign).map(raSelecionado => {
+            // AGORA BUSCAMOS PELO RA, GARANTINDO QUE VAI ACHAR O ALUNO
+            const s = allStudents.find(x => String(x.ra).trim() === String(raSelecionado).trim());
+            if (!s) return null;
+
+            // Usa a função segura que criamos na etapa anterior
+            const currentAssign = getStudentAssignment(s.ra);
+
+            return {
+                ra_aluno: String(s.ra).trim(),
+                disciplina: currentLab,
+                lado: field === 'parte_sala' ? value : currentAssign.lado,
+                grupo: field === 'grupo' ? (value ? parseInt(value) : null) : currentAssign.grupo
+            };
+        }).filter(p => p !== null);
+
+        // A GRANDE TRAVA: Se a lista estiver vazia, ele cancela e te avisa!
+        if (payloads.length === 0) {
+            alert("❌ Erro grave: Nenhum aluno válido foi encontrado para envio.");
+            hideLoading();
+            return;
+        }
+
+        console.log("Enviando para o banco os seguintes dados:", payloads);
+
+        const { data, error } = await _supabase
+            .from('lab_assignments')
+            .upsert(payloads, { onConflict: 'ra_aluno,disciplina' })
+            .select();
+
+        if (error) throw error;
+        console.log("📥 O que o Supabase REALMENTE gravou:", data);
+
+        showToast("✅ Salvo no banco!", "success");
+        selectedStudentsForAssign.clear();
+        closeAssignRoomModal();
+
+        // Atualiza os dados na tela
+        await refreshData();
+
+    } catch (err) {
+        console.error("Erro na atribuição:", err);
+        alert("Erro ao salvar: " + err.message);
+    } finally {
+        hideLoading();
+    }
+}
+
+async function deleteAllStudents() {
+    const confirmar1 = confirm("⚠️ ATENÇÃO: Isso apagará TODOS os 2 mil alunos do sistema. Você tem certeza?");
+    if (!confirmar1) return;
+
+    const confirmar2 = confirm("ESTA AÇÃO NÃO PODE SER DESFEITA. Apagar tudo agora?");
+    if (!confirmar2) return;
+
+    showToast("Limpando banco de dados...", "info");
+
+    // O comando .delete().neq('id', 0) é um truque para apagar todas as linhas no Supabase
+    const { error } = await _supabase
+        .from('students')
+        .delete()
+        .neq('id', '00000000-0000-0000-0000-000000000000');
+
+    if (error) {
+        console.error(error);
+        showToast("Erro ao limpar banco.", "error");
+    } else {
+        // Também limpamos a frequência para não deixar dados órfãos
+        await _supabase.from('attendance').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+        showToast("Sistema limpo com sucesso!", "success");
+        await refreshData();
+    }
+}
+
+function clearFilters() {
+    const sede = document.getElementById('filter-sede');
+    const serie = document.getElementById('filter-serie');
+    const turno = document.getElementById('filter-turno');
+    const parte = document.getElementById('filter-parte-sala');
+    const busca = document.getElementById('search-nome');
+
+    if (sede) sede.value = 'todos';
+    if (serie) serie.value = 'todos';
+    if (turno) turno.value = 'todos';
+    if (parte) parte.value = 'todos';
+    if (busca) busca.value = '';
+
+    updateFilterOptions('management', { sede: 'todos', serie: 'todos' });
+    applyFilters();
+    showToast("Filtros limpos", "success");
+}
+
+// --- AUXILIARES ---
+function applyFilters() {
+    const sede = document.getElementById('filter-sede')?.value || 'todos';
+    const serie = document.getElementById('filter-serie')?.value || 'todos';
+    const turma = document.getElementById('filter-turno')?.value || 'todos';
+    const parte = document.getElementById('filter-parte-sala')?.value || 'todos';
+    const search = document.getElementById('search-nome')?.value.toLowerCase() || '';
+
+    // 1. Atualiza os dropdowns dinamicamente para encadeamento
+    updateFilterOptions('management', { sede, serie });
+
+    // 2. Filtra a lista principal
+    filteredStudents = allStudents.filter(s => {
+        const mSede = sede === 'todos' || s.sede === sede;
+        const mSerie = serie === 'todos' || s.serie === serie;
+        const mTurma = turma === 'todos' || s.nome_turma === turma;
+        const mSearch = s.nome_aluno.toLowerCase().includes(search);
+
+        // --- BUSCA O VÍNCULO DO LAB ATUAL PARA O FILTRO ---
+        const assign = getStudentAssignment(s.ra);
+
+        let mParte = true;
+        if (parte === 'nao-atribuido') {
+            mParte = !assign.lado; // Verifica se o lado está vazio no lab atual
+        } else if (parte !== 'todos') {
+            mParte = assign.lado === parte; // Filtra pelo lado A ou B do lab atual
+        }
+
+        return mSede && mSerie && mTurma && mSearch && mParte;
+    });
+
+    renderStudentList();
+}
+
+function updateFilterOptions(ctx, currentFilters = {}) {
+    const prefix = ctx === 'management' ? 'filter' : 'attendance-filter';
+
+    // Base de dados para os dropdowns (respeita o encadeamento)
+    let baseParaDropdowns = allStudents;
+
+    // Se uma sede foi selecionada, as séries devem ser apenas daquela sede
+    if (currentFilters.sede && currentFilters.sede !== 'todos') {
+        baseParaDropdowns = baseParaDropdowns.filter(s => s.sede === currentFilters.sede);
+    }
+
+    // Se uma série foi selecionada, as turmas devem ser apenas daquela série
+    if (currentFilters.serie && currentFilters.serie !== 'todos') {
+        baseParaDropdowns = baseParaDropdowns.filter(s => s.serie === currentFilters.serie);
+    }
+
+    const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
+    const series = [...new Set(baseParaDropdowns.map(s => s.serie))].sort();
+    const turmas = [...new Set(baseParaDropdowns.map(s => s.nome_turma))].sort();
+
+    const populate = (id, list, selectedValue) => {
+        const el = document.getElementById(prefix + id);
+        if (el) {
+            const previousValue = selectedValue || el.value;
+            el.innerHTML = '<option value="todos">Todas</option>' +
+                           list.map(x => `<option value="${x}">${x}</option>`).join('');
+
+            // Mantém o valor se ele ainda existir na nova lista filtrada
+            if (list.includes(previousValue)) el.value = previousValue;
+            else el.value = 'todos';
+        }
+    };
+
+    // Aplica a filtragem nos selects de acordo com o contexto
+    populate('-sede', sedes, currentFilters.sede);
+    populate('-serie', series, currentFilters.serie);
+    populate('-turno', turmas, currentFilters.turma);
+}
+
+function renderStudentList() {
+    const cont = document.getElementById('student-list');
+    const count = document.getElementById('student-count');
+    if (!cont) return;
+
+    count.innerText = filteredStudents.length;
+
+    cont.innerHTML = `
+        <table class="w-full text-white">
+            <thead class="bg-slate-900/50">
+                <tr>
+                    <th class="p-3 text-left w-12">#</th>
+                    <th class="p-3 text-left">Nome</th>
+                    <th class="p-3 text-left">Turma</th>
+                    <th class="p-3 text-left">Lado/G (${currentLab.toUpperCase()})</th>
+                    <th class="p-3 text-center">Ações</th>
+                </tr>
+            </thead>
+            <tbody>
+                ${filteredStudents
+                    .sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno))
+                    .map((s, index) => {
+                        const assign = getStudentAssignment(s.ra);
+
+                        return `
+                        <tr class="border-b border-slate-700 hover:bg-slate-700/30">
+                            <td class="p-3 text-slate-500 font-mono text-sm">${index + 1}</td>
+                            <td class="p-3">
+                                <p class="font-medium">${s.nome_aluno}</p>
+                                <p class="text-[10px] text-slate-500 uppercase">${s.sede}</p>
+                            </td>
+                            <td class="p-3 text-sm">${s.nome_turma}</td>
+
+                            <td class="p-3 text-sm">
+                                <span class="px-2 py-1 rounded ${assign.lado ? 'bg-blue-900/40 text-blue-400' : 'text-slate-600'}">
+                                    ${assign.lado || '-'}
+                                </span>
+                                <span class="ml-1 font-bold ${assign.grupo ? 'text-emerald-400' : 'text-slate-600'}">
+                                    ${assign.grupo ? 'G' + assign.grupo : ''}
+                                </span>
+                            </td>
+
+                            <td class="p-3 text-center">
+                                <button onclick="openEditModal('${s.ra}')" title="Editar" class="text-blue-400 hover:text-blue-300 mr-3 transition-colors">
+                                    ✏️
+                                </button>
+                                ${currentLab === 'maker' ? `
+                                    <button onclick="deleteStudent('${s.id}')" title="Excluir" class="text-red-400 hover:text-red-300 transition-colors">
+                                        🗑️
+                                    </button>
+                                ` : '<span title="Apenas Admin Maker pode excluir" class="opacity-20 grayscale cursor-not-allowed">🗑️</span>'}
+                            </td>
+                        </tr>`;
+                    }).join('')}
+            </tbody>
+        </table>`;
+}
+
+function openEditModal(ra) {
+    // 1. Localiza os dados fixos do aluno na lista global
+    const s = allStudents.find(x => x.ra === ra);
+    if (!s) return showToast("Aluno não encontrado", "error");
+
+    // 2. Busca o vínculo específico do laboratório atual (Maker ou Ciências)
+    const assign = allAssignments.find(a =>
+        a.ra_aluno === ra &&
+        a.disciplina === currentLab
+    ) || { lado: null, grupo: null };
+
+    // 3. Atualiza o título do Modal conforme o contexto
+    document.getElementById('modal-title').innerText = `Editar Aluno (${currentLab.toUpperCase()})`;
+
+    // 4. Preenche os dropdowns de Sede/Série/Turma com os dados do aluno
+    populateModalDropdowns(s);
+
+    // 5. Preenche os campos de texto e selects do formulário
+    document.getElementById('m-nome').value = s.nome_aluno;
+    document.getElementById('m-ra').value = s.ra;
+    document.getElementById('m-parte').value = assign.lado || '';
+    document.getElementById('m-grupo').value = assign.grupo || '';
+
+    // --- 6. LÓGICA DE PERMISSÕES (TRAVA DE SEGURANÇA) ---
+    const isCiencias = (currentLab === 'ciencias');
+
+    // Campos Cadastrais: Bloqueados se for Ciências, Liberados se for Maker
+    const camposFixos = ['m-nome', 'm-ra', 'm-sede', 'm-serie', 'm-turma'];
+    camposFixos.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.disabled = isCiencias;
+            if (isCiencias) {
+                el.classList.add('opacity-50', 'cursor-not-allowed', 'bg-slate-800');
+            } else {
+                el.classList.remove('opacity-50', 'cursor-not-allowed', 'bg-slate-800');
+            }
+        }
+    });
+
+    // Campos de Atribuição (Lado e Grupo): SEMPRE LIBERADOS para ambos os labs
+    const camposLab = ['m-parte', 'm-grupo'];
+    camposLab.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) {
+            el.disabled = false; // Garante que Lado A/B esteja disponível
+            el.classList.remove('opacity-50', 'cursor-not-allowed', 'bg-slate-800');
+        }
+    });
+
+    // 7. Exibe o modal na tela
+    document.getElementById('student-modal').classList.remove('hidden');
+}
+
+function openAddModal() {
+    document.getElementById('modal-title').innerText = "Adicionar Aluno";
+    document.getElementById('student-form').reset();
+
+    // Preenche os dropdowns com as opções disponíveis (sem seleção prévia)
+    populateModalDropdowns();
+
+    document.getElementById('student-modal').classList.remove('hidden');
+}
+
+// Função para selecionar ou desmarcar todos os visíveis no modal
+function quickSelect(status) {
+    const checkboxes = document.querySelectorAll('.student-checkbox');
+    checkboxes.forEach(cb => {
+        cb.checked = status;
+        const ra = cb.getAttribute('data-ra');
+        if (status) selectedStudentsForAssign.add(ra);
+        else selectedStudentsForAssign.delete(ra);
+    });
+}
+
+function quickSelectHalf() {
+    quickSelect(false); // Limpa tudo primeiro
+    const checkboxes = document.querySelectorAll('.student-checkbox');
+    const half = Math.ceil(checkboxes.length / 2);
+
+    for (let i = 0; i < half; i++) {
+        checkboxes[i].checked = true;
+        const ra = checkboxes[i].getAttribute('data-ra');
+        selectedStudentsForAssign.add(ra);
+    }
+}
+
+// Função para abrir o modal e carregar apenas os alunos que estão filtrados na tela
+function openAssignRoomModal() {
+    const listCont = document.getElementById('assign-list');
+    if (!listCont) return;
+
+    // Limpa a seleção anterior ao abrir o modal
+    selectedStudentsForAssign.clear();
+
+    if (filteredStudents.length === 0) {
+        listCont.innerHTML = `<p class="text-slate-500 text-center py-4 italic">Nenhum aluno filtrado na tela para atribuir.</p>`;
+    } else {
+        // Ordena a lista filtrada por nome para facilitar a visualização
+        const sortedList = [...filteredStudents].sort((a, b) => a.nome_aluno.localeCompare(b.nome_aluno));
+
+        // Inserção dos botões de seleção rápida e cabeçalho informativo
+        listCont.innerHTML = `
+            <div class="flex flex-wrap gap-2 mb-4 sticky top-0 bg-slate-900 p-2 rounded-lg z-10 border border-slate-700 shadow-md">
+                <button onclick="quickSelect(true)" class="flex-1 bg-slate-700 hover:bg-slate-600 text-white py-1.5 px-2 rounded text-[10px] font-black uppercase tracking-wider">✅ Todos</button>
+                <button onclick="quickSelectHalf()" class="flex-1 bg-slate-700 hover:bg-slate-600 text-white py-1.5 px-2 rounded text-[10px] font-black uppercase tracking-wider">🌓 Metade</button>
+                <button onclick="quickSelect(false)" class="flex-1 bg-red-900/30 text-red-400 py-1.5 px-2 rounded text-[10px] font-black uppercase tracking-wider border border-red-900/50">❌ Limpar</button>
+            </div>
+
+            <div id="check-list-container" class="space-y-1">
+                ${sortedList.map(s => {
+                    const assign = getStudentAssignment(s.ra);
+                    const hasData = assign.lado || assign.grupo;
+
+                    return `
+                        <div class="flex items-center gap-3 p-2 border-b border-slate-700/50 hover:bg-slate-700/30 transition-all">
+                            <input type="checkbox"
+       class="student-checkbox w-4 h-4 cursor-pointer accent-blue-500"
+       data-ra="${s.ra}"
+       onchange="this.checked ? selectedStudentsForAssign.add('${s.ra}') : selectedStudentsForAssign.delete('${s.ra}')">
+
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between flex-1 gap-1">
+                                <div class="flex flex-col">
+                                    <span class="text-white text-sm font-medium leading-tight">${s.nome_aluno}</span>
+                                    <span class="text-slate-500 text-[9px] uppercase tracking-tighter">${s.nome_turma} | RA: ${s.ra}</span>
+                                </div>
+
+                                <div class="flex items-center">
+                                    <span class="text-[10px] px-2 py-0.5 rounded font-bold ${hasData ? 'bg-blue-900/40 text-blue-400 border border-blue-800/30' : 'text-slate-600 italic'}">
+                                        ${hasData ?
+                                            `${assign.lado || '-'}${assign.grupo ? ' / G' + assign.grupo : ''}` :
+                                            'sem grupo'}
+                                    </span>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        `;
+    }
+
+    // Abre o modal removendo a classe hidden
+    document.getElementById('assign-room-modal').classList.remove('hidden');
+}
+
+// --- INICIALIZAÇÃO ---
+window.onload = () => {
+    const isAuth = sessionStorage.getItem('isAuth');
+
+    if (isAuth === 'true') {
+        // Se já estava logado, carrega os dados e mostra a gestão
+        isAuthenticated = true;
+        currentLab = sessionStorage.getItem('currentLab') || 'maker';
+        currentUser = sessionStorage.getItem('userRole') || 'admin_maker';
+
+        // O refreshData chamará o showLoading() automaticamente
+        refreshData().then(() => {
+            switchScreen('management');
+        });
+    } else {
+        // Se NÃO está logado, apenas mostra a tela de login
+        // SEM chamar o refreshData antes da hora
+        showLoginScreen();
+        hideLoading(); // Garante que o overlay suma se aparecer por erro
+    }
+};
+
+// --- UTILITÁRIOS ---
+function formatDate(d) { return d.toLocaleDateString('pt-BR'); }
+function closeStudentModal() { document.getElementById('student-modal').classList.add('hidden'); }
+function closeAssignRoomModal() { document.getElementById('assign-room-modal').classList.add('hidden'); }
+
+function handleLogout() {
+    // 1. Limpa todos os dados da sessão do navegador
+    sessionStorage.clear();
+
+    // 2. Reseta as variáveis de estado globais para o padrão de segurança
+    isAuthenticated = false;
+    currentUser = null;
+    currentLab = 'maker'; // Volta para o padrão
+    currentScreen = 'login';
+
+    // 3. Limpa listas temporárias da memória
+    allStudents = [];
+    allAssignments = [];
+    allAttendances = [];
+
+    // 4. Feedback visual e redirecionamento
+    showToast("Sessão encerrada com sucesso", "info");
+    showLoginScreen();
+}
+
+// --- MÓDULO DE ACOMPANHAMENTO: GESTÃO DE PROJETOS E ETAPAS ---
+function openAdminProjectsModal() {
+    selectedAdminProjectId = null;
+    document.getElementById('admin-proj-lab').innerText = currentLab;
+
+    // Popula as séries disponíveis automaticamente baseando-se nos alunos
+    const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
+    document.getElementById('new-project-serie').innerHTML = '<option value="">Selecione a Série...</option>' + series.map(s => `<option value="${s}">${s}</option>`).join('');
+
+    document.getElementById('admin-projects-modal').classList.remove('hidden');
+    renderAdminProjects();
+    renderAdminStages();
+}
+
+function closeAdminProjectsModal() {
+    document.getElementById('admin-projects-modal').classList.add('hidden');
+}
+
+function renderAdminProjects() {
+    const list = document.getElementById('admin-project-list');
+    const myProjects = allProjects.filter(p => p.disciplina === currentLab);
+
+    if (myProjects.length === 0) {
+        list.innerHTML = `<p class="text-slate-500 text-xs italic p-4 text-center">Nenhum projeto cadastrado.</p>`;
+        return;
+    }
+
+    list.innerHTML = myProjects.sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map(p => {
+        const isSelected = p.id === selectedAdminProjectId;
+        return `
+            <div class="flex justify-between items-center p-3 rounded-lg border transition-all ${isSelected ? 'bg-blue-900/40 border-blue-500' : 'bg-slate-800 border-slate-700 hover:border-slate-500'} cursor-pointer" onclick="selectAdminProject('${p.id}', '${p.nome_projeto}')">
+                <div class="flex flex-col truncate pr-2">
+                    <span class="text-white text-sm font-medium">${p.nome_projeto}</span>
+                    <span class="text-slate-500 text-[10px] uppercase tracking-wider">${p.serie || 'Série não definida'}</span>
+                </div>
+                <button onclick="event.stopPropagation(); deleteProject('${p.id}')" class="text-red-400 hover:text-red-300 px-2">🗑️</button>
+            </div>
+        `;
+    }).join('');
+}
+
+function selectAdminProject(id, nome) {
+    selectedAdminProjectId = id;
+    document.getElementById('selected-project-title').innerText = `✏️ Editando: ${nome}`;
+    renderAdminProjects(); // Re-renderiza para destacar o selecionado
+    renderAdminStages();
+}
+
+function renderAdminStages() {
+    const overlay = document.getElementById('stage-empty-state');
+    const list = document.getElementById('admin-stage-list');
+    const inputOrdem = document.getElementById('new-stage-order');
+
+    if (!selectedAdminProjectId) {
+        overlay.classList.remove('hidden');
+        return;
+    }
+
+    overlay.classList.add('hidden');
+    const myStages = allStages.filter(s => s.projeto_id === selectedAdminProjectId).sort((a, b) => a.ordem - b.ordem);
+
+    // Sugere o próximo número de ordem automaticamente
+    inputOrdem.value = myStages.length > 0 ? myStages[myStages.length - 1].ordem + 1 : 1;
+
+    if (myStages.length === 0) {
+        list.innerHTML = `<p class="text-slate-500 text-xs italic p-4 text-center border border-dashed border-slate-700 rounded-lg">Nenhuma etapa. Adicione a primeira acima!</p>`;
+        return;
+    }
+
+    list.innerHTML = myStages.map(s => `
+        <div class="flex justify-between items-center p-3 rounded-lg bg-slate-800 border border-slate-700 hover:border-emerald-500/50 transition-colors">
+            <div class="flex items-center gap-3">
+                <span class="bg-emerald-900/50 text-emerald-400 font-black w-6 h-6 rounded flex items-center justify-center text-xs">${s.ordem}</span>
+                <span class="text-white text-sm">${s.nome_etapa}</span>
+            </div>
+            <button onclick="deleteStage('${s.id}')" class="text-red-400 hover:text-red-300 px-2">✕</button>
+        </div>
+    `).join('');
+}
+
+async function saveProject() {
+    const inputName = document.getElementById('new-project-name');
+    const inputSerie = document.getElementById('new-project-serie');
+    const nome = inputName.value.trim();
+    const serie = inputSerie.value;
+
+    if (!serie) return showToast("Selecione a série do projeto!", "error");
+    if (!nome) return showToast("Digite o nome do projeto!", "error");
+
+    showLoading("Salvando projeto...");
+    const payload = {
+        nome_projeto: nome,
+        serie: serie, // Salva a série no Supabase
+        ano: new Date().getFullYear().toString(),
+        disciplina: currentLab
+    };
+
+    try {
+        const { data, error } = await _supabase.from('projetos').insert([payload]).select();
+        if (error) throw error;
+
+        allProjects.push(data[0]);
+        inputName.value = '';
+        renderAdminProjects();
+        showToast("Projeto criado!", "success");
+    } catch (err) {
+        showToast("Erro ao criar projeto", "error");
+    } finally {
+        hideLoading();
+    }
+}
+
+async function saveStage() {
+    const inputName = document.getElementById('new-stage-name');
+    const inputOrder = document.getElementById('new-stage-order');
+    const nome = inputName.value.trim();
+    const ordem = parseInt(inputOrder.value);
+
+    if (!nome || isNaN(ordem)) return showToast("Preencha nome e número da etapa", "error");
+    if (!selectedAdminProjectId) return showToast("Selecione um projeto antes", "error");
+
+    showLoading("Salvando etapa...");
+    const payload = { projeto_id: selectedAdminProjectId, nome_etapa: nome, ordem: ordem };
+
+    try {
+        const { data, error } = await _supabase.from('etapas_projeto').insert([payload]).select();
+        if (error) throw error;
+
+        allStages.push(data[0]);
+        inputName.value = '';
+        renderAdminStages();
+    } catch (err) {
+        showToast("Erro ao criar etapa", "error");
+    } finally {
+        hideLoading();
+    }
+}
+
+async function deleteProject(id) {
+    if (!confirm("Certeza? Isso apagará o projeto e TODAS as etapas/notas dele!")) return;
+    showLoading("Excluindo...");
+    const { error } = await _supabase.from('projetos').delete().eq('id', id);
+    hideLoading();
+    if (error) return showToast("Erro ao excluir", "error");
+
+    allProjects = allProjects.filter(p => p.id !== id);
+    if (selectedAdminProjectId === id) selectedAdminProjectId = null;
+    renderAdminProjects();
+    renderAdminStages();
+    showToast("Projeto apagado", "success");
+}
+
+async function deleteStage(id) {
+    showLoading("Excluindo...");
+    const { error } = await _supabase.from('etapas_projeto').delete().eq('id', id);
+    hideLoading();
+    if (error) return showToast("Erro ao excluir", "error");
+
+    allStages = allStages.filter(s => s.id !== id);
+    renderAdminStages();
+}
+
+// =====================================================================
+// --- MÓDULO DE ACOMPANHAMENTO: TELA PRINCIPAL (PROFESSOR) ---
+// =====================================================================
+function renderTrackingScreen() {
+    currentScreen = 'tracking';
+    const app = document.getElementById('app');
+
+    // Cores dinâmicas para distinguir visualmente do resto do sistema
+    const themeColor = 'border-purple-500';
+    const bgColor = 'bg-purple-600';
+
+    app.innerHTML = `
+        <div class="min-h-full p-4 md:p-8">
+            <div class="max-w-7xl mx-auto">
+                ${renderNavigationHeader()}
+
+                <div class="bg-slate-800 p-6 rounded-xl border ${themeColor} mb-6 space-y-6 shadow-xl transition-colors duration-500">
+                    <div class="flex flex-col md:flex-row justify-between items-center gap-4 border-b border-slate-700 pb-4">
+                        <h2 class="text-white font-bold text-xl flex items-center gap-2">
+                            <span class="${bgColor} w-2 h-6 rounded-full"></span>
+                            Acompanhamento de Equipes - <span class="uppercase">${currentLab}</span>
+                        </h2>
+                    </div>
+
+                    <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Sede</label>
+                            <select id="trk-sede" onchange="updateTrackingFilters()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-purple-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Série</label>
+                            <select id="trk-serie" onchange="updateTrackingFilters()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-purple-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Turma</label>
+                            <select id="trk-turma" onchange="applyTrackingList()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-purple-500"></select>
+                        </div>
+                        <div>
+                            <label class="text-slate-400 text-[10px] uppercase font-bold mb-1 block">Lado</label>
+                            <select id="trk-lado" onchange="applyTrackingList()" class="w-full p-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs outline-none focus:border-purple-500">
+                                <option value="todos">Todos</option>
+                                <option value="A">Lado A</option>
+                                <option value="B">Lado B</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="text-purple-400 text-[10px] uppercase font-black mb-1 block drop-shadow-md">Projeto Vigente</label>
+                            <select id="trk-projeto" onchange="applyTrackingList()" class="w-full p-2 bg-purple-900/30 border border-purple-500/50 rounded-lg text-white font-bold text-xs outline-none focus:border-purple-400"></select>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="tracking-container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 pb-20">
+                </div>
+            </div>
+        </div>
+    `;
+
+    populateTrackingInitialFilters();
+}
+
+function populateTrackingInitialFilters() {
+    const sedes = [...new Set(allStudents.map(s => s.sede))].sort();
+    const series = [...new Set(allStudents.map(s => s.serie))].sort();
+
+    document.getElementById('trk-sede').innerHTML = sedes.map(s => `<option value="${s}">${s}</option>`).join('');
+    document.getElementById('trk-serie').innerHTML = series.map(s => `<option value="${s}">${s}</option>`).join('');
+
+    updateTrackingFilters();
+}
+
+function updateTrackingFilters() {
+    const s = document.getElementById('trk-sede').value;
+    const sr = document.getElementById('trk-serie').value;
+
+    // 1. Atualiza Turmas daquela série
+    const listaFiltrada = allStudents.filter(x => x.sede === s && x.serie === sr);
+    const turmas = [...new Set(listaFiltrada.map(x => x.nome_turma))].sort();
+
+    const selectTurma = document.getElementById('trk-turma');
+    const turmaAnterior = selectTurma.value;
+    selectTurma.innerHTML = turmas.map(t => `<option value="${t}">${t}</option>`).join('');
+    if (turmas.includes(turmaAnterior)) selectTurma.value = turmaAnterior;
+
+    // 2. Atualiza PROJETOS exclusivos daquela série (A Grande Sacada)
+    const projSelect = document.getElementById('trk-projeto');
+    const projetosDaSerie = allProjects.filter(p => p.serie === sr && p.disciplina === currentLab);
+
+    if (projetosDaSerie.length === 0) {
+        projSelect.innerHTML = '<option value="">Nenhum projeto cadastrado...</option>';
+        projSelect.disabled = true;
+    } else {
+        projSelect.disabled = false;
+        projSelect.innerHTML = projetosDaSerie.sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map(p => `<option value="${p.id}">${p.nome_projeto}</option>`).join('');
+    }
+
+    // 3. Renderiza os cards
+    applyTrackingList();
+}
+
+function applyTrackingList() {
+    const sede = document.getElementById('trk-sede').value;
+    const serie = document.getElementById('trk-serie').value;
+    const turma = document.getElementById('trk-turma').value;
+    const ladoFiltro = document.getElementById('trk-lado').value;
+    const projetoId = document.getElementById('trk-projeto').value;
+    const cont = document.getElementById('tracking-container');
+
+    if (!projetoId) {
+        cont.innerHTML = `
+            <div class="col-span-full text-center py-20 bg-slate-900/50 rounded-2xl border border-dashed border-slate-700">
+                <p class="text-white font-bold text-lg">Sem Projetos Ativos</p>
+                <p class="text-slate-500 text-sm mt-2">Peça ao Administrador para cadastrar um projeto para o <b class="text-purple-400">${serie}</b> na Engrenagem ⚙️ Projetos.</p>
+            </div>`;
+        return;
+    }
+
+    // Agrupa os alunos por Equipe
+    const alunosTurma = allStudents.filter(s => s.sede === sede && s.serie === serie && s.nome_turma === turma);
+    const equipes = {};
+
+    alunosTurma.forEach(aluno => {
+        const assign = getStudentAssignment(aluno.ra);
+        if (!assign.grupo || !assign.lado) return; // Ignora quem não tem grupo
+        if (ladoFiltro !== 'todos' && assign.lado !== ladoFiltro) return;
+
+        const key = `${assign.lado}-${assign.grupo}`;
+        if (!equipes[key]) equipes[key] = { lado: assign.lado, grupo: assign.grupo, nomes: [] };
+        equipes[key].nomes.push(aluno.nome_aluno);
+    });
+
+    const chavesOrdenadas = Object.keys(equipes).sort();
+
+    if (chavesOrdenadas.length === 0) {
+        cont.innerHTML = `<div class="col-span-full text-center py-10 text-slate-500 italic">Nenhuma equipe formada nesta turma. Use a aba "Gestão" para atribuir os alunos.</div>`;
+        return;
+    }
+
+    // Busca as etapas estruturais deste projeto
+    const etapasDoProjeto = allStages.filter(e => e.projeto_id === projetoId).sort((a, b) => a.ordem - b.ordem);
+
+    cont.innerHTML = chavesOrdenadas.map(k => {
+        const eq = equipes[k];
+        const integrantes = eq.nomes.sort().join(', ');
+
+        // Busca onde essa equipe parou
+        const prog = allProgress.find(p =>
+            p.sede === sede && p.serie === serie && p.nome_turma === turma &&
+            p.lado === eq.lado && String(p.grupo) === String(eq.grupo) &&
+            p.projeto_id === projetoId && p.disciplina === currentLab
+        );
+        const etapaAtualId = prog ? prog.etapa_atual_id : null;
+
+        return renderTrackingCard(eq.lado, eq.grupo, integrantes, projetoId, etapasDoProjeto, etapaAtualId);
+    }).join('');
+}
+
+function renderTrackingCard(lado, grupo, integrantes, projetoId, etapas, etapaAtualId) {
+    // Descobre em qual índice do array está a etapa salva no banco.
+    // Se não tiver progresso salvo, fica -1.
+    const etapaEncontradaIndex = etapas.findIndex(e => e.id === etapaAtualId);
+
+    const etapasHtml = etapas.map((etapa, idx) => {
+        const isCompleted = idx <= etapaEncontradaIndex; // Se está antes ou na bolinha atual, fica pintada
+
+        // --- A MÁGICA DE DESMARCAR AQUI ---
+        // Qual será a etapa enviada ao banco se o professor clicar nesta bolinha?
+        let targetEtapaId = `'${etapa.id}'`;
+
+        // Se a bolinha clicada for EXATAMENTE a última que está ativa, significa que ele quer "desfazer"
+        if (etapa.id === etapaAtualId) {
+            // Se for a etapa 2 em diante, retrocede para a anterior. Se for a etapa 1, manda 'null' (zera tudo)
+            targetEtapaId = idx > 0 ? `'${etapas[idx - 1].id}'` : null;
+        }
+        // ----------------------------------
+
+        const bolinhaClass = isCompleted
+            ? "bg-purple-500 text-white border-purple-500 shadow-[0_0_15px_rgba(168,85,247,0.5)] scale-110"
+            : "bg-slate-800 text-slate-500 border-slate-600 hover:border-purple-400 hover:text-purple-400";
+
+        // A linha conecta a bolinha atual com a próxima
+        const linhaClass = (idx < etapas.length - 1)
+            ? (idx < etapaEncontradaIndex ? "bg-purple-500" : "bg-slate-700")
+            : "";
+
+        return `
+            <div class="flex flex-col items-center relative flex-1 group cursor-pointer" onclick="saveTeamProgress('${lado}', ${grupo}, '${projetoId}', ${targetEtapaId})">
+                <div class="w-8 h-8 rounded-full border-2 flex items-center justify-center text-xs font-black z-10 transition-all duration-300 ${bolinhaClass}">
+                    ${isCompleted ? '✓' : etapa.ordem}
+                </div>
+                <div class="text-[9px] text-center mt-2 font-medium ${isCompleted ? 'text-purple-300 font-bold' : 'text-slate-500 group-hover:text-slate-300'} break-words px-1 leading-tight">
+                    ${etapa.nome_etapa}
+                </div>
+                ${idx < etapas.length - 1 ? `<div class="absolute top-4 left-1/2 w-full h-[2px] -z-0 transition-colors ${linhaClass}"></div>` : ''}
+            </div>
+        `;
+    }).join('');
+
+    return `
+        <div class="bg-slate-900 p-5 rounded-2xl border border-slate-700 hover:border-purple-500/50 transition-all shadow-lg flex flex-col h-full relative overflow-hidden">
+            ${etapaEncontradaIndex === etapas.length - 1 && etapas.length > 0 ? '<div class="absolute top-0 right-0 bg-purple-600 text-[9px] font-black px-3 py-1 rounded-bl-lg">CONCLUÍDO 🏆</div>' : ''}
+
+            <div class="flex flex-col border-b border-slate-800 pb-3 mb-5 pr-8">
+                <h3 class="text-white font-black text-xl leading-none">LADO ${lado} - GRUPO ${grupo}</h3>
+                <p class="text-slate-500 text-[10px] mt-1 italic leading-tight line-clamp-2" title="${integrantes}">${integrantes}</p>
+            </div>
+
+            <div class="flex justify-between items-start w-full mt-auto pt-2">
+                ${etapas.length > 0 ? etapasHtml : '<p class="text-xs text-slate-500 italic w-full text-center bg-slate-800/50 p-2 rounded">O admin ainda não inseriu as etapas deste projeto.</p>'}
+            </div>
+        </div>
+    `;
+}
+
+async function saveTeamProgress(lado, grupo, projetoId, etapaId) {
+    const sede = document.getElementById('trk-sede').value;
+    const serie = document.getElementById('trk-serie').value;
+    const turma = document.getElementById('trk-turma').value;
+
+    showLoading("Registrando...");
+
+    const payload = {
+        sede,
+        serie,
+        nome_turma: turma,
+        lado,
+        grupo: parseInt(grupo),
+        projeto_id: projetoId,
+        etapa_atual_id: etapaId,
+        disciplina: currentLab,
+        atualizado_por: currentUser
+    };
+
+    try {
+        const { data, error } = await _supabase
+            .from('progresso_equipes')
+            .upsert([payload], { onConflict: 'sede,serie,nome_turma,lado,grupo,projeto_id,disciplina' })
+            .select();
+
+        if (error) throw error;
+
+        // Atualiza a memória local para piscar na tela instantaneamente
+        const progIndex = allProgress.findIndex(p =>
+            p.sede === sede && p.serie === serie && p.nome_turma === turma &&
+            p.lado === lado && String(p.grupo) === String(grupo) &&
+            p.projeto_id === projetoId && p.disciplina === currentLab
+        );
+
+        if (progIndex !== -1) {
+            allProgress[progIndex] = data[0];
+        } else {
+            allProgress.push(data[0]);
+        }
+
+        applyTrackingList(); // Recarrega os cards
+        showToast("Progresso salvo!", "success");
+
+    } catch (err) {
+        console.error(err);
+        showToast("Erro ao registrar progresso no banco.", "error");
+    } finally {
+        hideLoading();
+    }
+}
+
+// FERRAMENTA DE DIAGNÓSTICO
+async function debugSupabase() {
+    console.log("🔍 1. Buscando dados BRUTOS direto da tabela lab_assignments...");
+
+    const { data, error } = await _supabase.from('lab_assignments').select('*');
+
+    if (error) {
+        console.error("❌ ERRO AO LER SUPABASE:", error.message);
+    } else {
+        console.log("✅ DADOS NO SUPABASE:");
+        console.table(data);
+    }
+
+    console.log("🧠 2. O que o aplicativo tem na memória agora (allAssignments):", allAssignments);
+    console.log("👥 3. IDs dos alunos que você selecionou no Modal:", Array.from(selectedStudentsForAssign));
+}
+
+function showToast(m, t) {
+    const toast = document.createElement('div');
+    toast.className = `toast ${t === 'success' ? 'bg-green-600' : 'bg-blue-600'}`;
+    toast.innerText = m;
+    document.body.appendChild(toast);
+    setTimeout(() => toast.remove(), 3000);
+}
