@@ -39,6 +39,79 @@ const defaultConfig = {
   font_size: 16
 };
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+let delegatedEventsInitialized = false;
+
+function initDelegatedEvents() {
+  if (delegatedEventsInitialized) return;
+  delegatedEventsInitialized = true;
+
+  const app = document.getElementById('app');
+  if (!app) return;
+
+  const normNull = (v) => (v && v !== 'null' && v !== 'undefined') ? v : null;
+  const normNum = (v) => {
+    const clean = normNull(v);
+    if (clean === null) return null;
+    const n = Number(clean);
+    return Number.isNaN(n) ? null : n;
+  };
+
+  app.addEventListener('click', (e) => {
+    const actionEl = e.target.closest('[data-action]');
+    if (!actionEl || !app.contains(actionEl)) return;
+
+    const action = actionEl.dataset.action;
+    if (action === 'edit-student') {
+      openEditModal(actionEl.dataset.ra);
+    } else if (action === 'delete-student') {
+      deleteStudent(actionEl.dataset.id);
+    } else if (action === 'save-fetec-eval') {
+      saveFetecEval(
+        normNull(actionEl.dataset.ra),
+        normNum(actionEl.dataset.grupo),
+        normNull(actionEl.dataset.lado),
+        actionEl.dataset.cardId
+      );
+    } else if (action === 'show-eval-log') {
+      showEvaluationLog(actionEl.dataset.key);
+    } else if (action === 'delete-admin-project') {
+      e.stopPropagation();
+      deleteProject(actionEl.dataset.id);
+    } else if (action === 'select-admin-project') {
+      selectAdminProject(actionEl.dataset.id, actionEl.dataset.name);
+    } else if (action === 'delete-admin-stage') {
+      deleteStage(actionEl.dataset.id);
+    } else if (action === 'save-team-progress') {
+      saveTeamProgress(
+        normNull(actionEl.dataset.lado),
+        normNum(actionEl.dataset.grupo),
+        normNull(actionEl.dataset.projetoId),
+        normNull(actionEl.dataset.etapaId)
+      );
+    }
+  });
+
+  app.addEventListener('change', (e) => {
+    const target = e.target;
+    if (target.matches('.student-checkbox[data-ra]')) {
+      const ra = target.dataset.ra;
+      if (target.checked) selectedStudentsForAssign.add(ra);
+      else selectedStudentsForAssign.delete(ra);
+    } else if (target.matches('.presence-checkbox[data-ra]')) {
+      togglePresence(target.dataset.ra, target.checked);
+    }
+  });
+}
+
 function getLabLabel(lab = currentLab) {
   return lab === 'steam' ? 'STEAM' : 'CIÊNCIAS';
 }
@@ -155,6 +228,10 @@ async function refreshData() {
       _supabase.from('etapas_projeto').select('*'),
       _supabase.from('progresso_equipes').select('*')
     ]);
+
+    for (const res of [attRes, projRes, stageRes, progRes]) {
+      if (res.error) throw res.error;
+    }
 
     allAssignments = assignments;
     rebuildAssignmentsMap();
@@ -698,22 +775,22 @@ function renderStudentList() {
             <tr class="border-b border-slate-700 hover:bg-slate-700/30">
               <td class="p-3 text-slate-500 font-mono text-sm">${index + 1}</td>
               <td class="p-3">
-                <p class="font-medium">${s.nome_aluno}</p>
-                <p class="text-[10px] text-slate-500 uppercase">${s.sede}</p>
+                <p class="font-medium">${escapeHtml(s.nome_aluno)}</p>
+                <p class="text-[10px] text-slate-500 uppercase">${escapeHtml(s.sede)}</p>
               </td>
-              <td class="p-3 text-sm">${s.nome_turma}</td>
+              <td class="p-3 text-sm">${escapeHtml(s.nome_turma)}</td>
               <td class="p-3 text-sm">
                 <span class="px-2 py-1 rounded ${assign.lado ? 'bg-blue-900/40 text-blue-400' : 'text-slate-600'}">
-                  ${assign.lado || '-'}
+                  ${escapeHtml(assign.lado || '-')}
                 </span>
                 <span class="ml-1 font-bold ${assign.grupo ? 'text-emerald-400' : 'text-slate-600'}">
-                  ${assign.grupo ? 'G' + assign.grupo : ''}
+                  ${assign.grupo ? 'G' + escapeHtml(assign.grupo) : ''}
                 </span>
               </td>
               <td class="p-3 text-center">
-                <button onclick="openEditModal('${s.ra}')" title="Editar" class="text-blue-400 hover:text-blue-300 mr-3 transition-colors">✏️</button>
+                <button data-action="edit-student" data-ra="${escapeHtml(s.ra)}" title="Editar" class="text-blue-400 hover:text-blue-300 mr-3 transition-colors">✏️</button>
                 ${currentLab === 'steam'
-                  ? `<button onclick="deleteStudent('${s.id}')" title="Excluir" class="text-red-400 hover:text-red-300 transition-colors">🗑️</button>`
+                  ? `<button data-action="delete-student" data-id="${escapeHtml(s.id)}" title="Excluir" class="text-red-400 hover:text-red-300 transition-colors">🗑️</button>`
                   : '<span title="Apenas Admin STEAM pode excluir" class="opacity-20 grayscale cursor-not-allowed">🗑️</span>'}
               </td>
             </tr>`;
@@ -736,7 +813,7 @@ function populateModalDropdowns(studentData = null) {
   const fill = (id, list, selected) => {
     const el = document.getElementById(id);
     if (!el) return;
-    el.innerHTML = list.map(x => `<option value="${x}">${x}</option>`).join('');
+    el.innerHTML = list.map(x => `<option value="${escapeHtml(x)}">${escapeHtml(x)}</option>`).join('');
     if (selected) el.value = selected;
   };
 
@@ -850,27 +927,6 @@ async function deleteStudent(id) {
   }
 }
 
-async function deleteAllStudents() {
-  if (!confirm("⚠️ ATENÇÃO: Isso apagará TODOS os alunos do sistema. Você tem certeza?")) return;
-  if (!confirm("ESTA AÇÃO NÃO PODE SER DESFEITA. Apagar tudo agora?")) return;
-
-  showToast("Limpando banco de dados...", "info");
-
-  const { error } = await _supabase
-    .from('students')
-    .delete()
-    .neq('id', '00000000-0000-0000-0000-000000000000');
-
-  if (error) {
-    console.error(error);
-    showToast("Erro ao limpar banco.", "error");
-  } else {
-    await _supabase.from('attendance').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-    showToast("Sistema limpo com sucesso!", "success");
-    await refreshData();
-  }
-}
-
 function quickSelect(status) {
   const checkboxes = document.querySelectorAll('.student-checkbox');
   checkboxes.forEach(cb => {
@@ -919,16 +975,15 @@ function openAssignRoomModal() {
             <div class="flex items-center gap-3 p-2 border-b border-slate-700/50 hover:bg-slate-700/30 transition-all">
               <input type="checkbox"
                 class="student-checkbox w-4 h-4 cursor-pointer accent-blue-500"
-                data-ra="${s.ra}"
-                onchange="this.checked ? selectedStudentsForAssign.add('${s.ra}') : selectedStudentsForAssign.delete('${s.ra}')">
+                data-ra="${escapeHtml(s.ra)}">
               <div class="flex flex-col sm:flex-row sm:items-center justify-between flex-1 gap-1">
                 <div class="flex flex-col">
-                  <span class="text-white text-sm font-medium leading-tight">${s.nome_aluno}</span>
-                  <span class="text-slate-500 text-[9px] uppercase tracking-tighter">${s.nome_turma} | RA: ${s.ra}</span>
+                  <span class="text-white text-sm font-medium leading-tight">${escapeHtml(s.nome_aluno)}</span>
+                  <span class="text-slate-500 text-[9px] uppercase tracking-tighter">${escapeHtml(s.nome_turma)} | RA: ${escapeHtml(s.ra)}</span>
                 </div>
                 <div class="flex items-center">
                   <span class="text-[10px] px-2 py-0.5 rounded font-bold ${hasData ? 'bg-blue-900/40 text-blue-400 border border-blue-800/30' : 'text-slate-600 italic'}">
-                    ${hasData ? `${assign.lado || '-'}${assign.grupo ? ' / G' + assign.grupo : ''}` : 'sem grupo'}
+                    ${hasData ? `${escapeHtml(assign.lado || '-')}${assign.grupo ? ' / G' + escapeHtml(assign.grupo) : ''}` : 'sem grupo'}
                   </span>
                 </div>
               </div>
@@ -1191,12 +1246,12 @@ function applyAttendanceFilters() {
         <div class="flex items-center gap-4">
           <span class="text-slate-600 font-mono font-bold w-6">${index + 1}</span>
           <div>
-            <p class="text-white font-bold">${x.nome_aluno}</p>
-            <p class="text-slate-500 text-xs">${x.nome_turma} | Lado: ${assign.lado || x.parte_sala || '-'}</p>
+            <p class="text-white font-bold">${escapeHtml(x.nome_aluno)}</p>
+            <p class="text-slate-500 text-xs">${escapeHtml(x.nome_turma)} | Lado: ${escapeHtml(assign.lado || x.parte_sala || '-')}</p>
           </div>
         </div>
         <label class="switch">
-          <input type="checkbox" onchange="togglePresence('${x.ra}', this.checked)" ${present ? 'checked' : ''}>
+          <input type="checkbox" class="presence-checkbox" data-ra="${escapeHtml(x.ra)}" ${present ? 'checked' : ''}>
           <span class="slider"></span>
         </label>
       </div>`;
@@ -1358,7 +1413,7 @@ async function loadEvaluatorsList() {
   const uniqueNames = [...new Set(data.map(item => item.nome_professor))].filter(Boolean).sort();
   const datalist = document.getElementById('evaluators-list');
   if (datalist) {
-    datalist.innerHTML = uniqueNames.map(nome => `<option value="${nome}">`).join('');
+    datalist.innerHTML = uniqueNames.map(nome => `<option value="${escapeHtml(nome)}">`).join('');
   }
 }
 
@@ -1374,11 +1429,11 @@ function updateEvalFilters() {
 
   const selectTurma = document.getElementById('ev-turma');
   const turmaAnterior = selectTurma.value;
-  selectTurma.innerHTML = turmas.map(t => `<option value="${t}">${t}</option>`).join('');
+  selectTurma.innerHTML = turmas.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   if (turmas.includes(turmaAnterior)) selectTurma.value = turmaAnterior;
 
   document.getElementById('ev-grupo').innerHTML = '<option value="todos">Todos os Grupos</option>' +
-    grupos.map(g => `<option value="${g}">Grupo ${g}</option>`).join('');
+    grupos.map(g => `<option value="${escapeHtml(g)}">Grupo ${escapeHtml(g)}</option>`).join('');
 
   applyEvalList();
 }
@@ -1406,6 +1461,7 @@ function loadPersistentEvalFilters() {
 
 function renderEvalCard(titulo, ra, grupo, lado, membros = "", serie = "") {
   const id = ra || `g${grupo}-${lado}`;
+  const safeId = escapeHtml(id);
   const isOitavoCiencias = currentLab === 'ciencias' && String(serie).includes('8');
 
   const criterios = isOitavoCiencias
@@ -1423,18 +1479,18 @@ function renderEvalCard(titulo, ra, grupo, lado, membros = "", serie = "") {
       ];
 
   return `
-    <div class="bg-slate-900 p-5 rounded-2xl border border-slate-700 hover:border-emerald-500/50 transition-all shadow-lg relative overflow-hidden" id="card-${id}">
+    <div class="bg-slate-900 p-5 rounded-2xl border border-slate-700 hover:border-emerald-500/50 transition-all shadow-lg relative overflow-hidden" id="card-${safeId}">
       <div class="absolute top-0 right-0 bg-emerald-600/20 px-4 py-2 rounded-bl-2xl border-b border-l border-emerald-500/30">
         <span class="text-[10px] text-emerald-400 font-black uppercase block leading-none">${isOitavoCiencias ? 'Total' : 'Média'}</span>
-        <span id="live-media-${id}" class="text-xl font-black text-emerald-400 leading-none">0.0</span>
+        <span id="live-media-${safeId}" class="text-xl font-black text-emerald-400 leading-none">0.0</span>
       </div>
 
       <div class="flex flex-col mb-4 border-b border-slate-800 pb-3 pr-16">
         <div class="flex justify-between items-center">
-          <h3 class="text-lg font-bold text-white leading-tight">${titulo}</h3>
+          <h3 class="text-lg font-bold text-white leading-tight">${escapeHtml(titulo)}</h3>
           <span class="bg-slate-800 text-slate-400 text-[9px] px-2 py-1 rounded font-bold uppercase">${ra ? 'Individual' : 'Coletivo'}</span>
         </div>
-        ${membros ? `<p class="text-slate-500 text-[11px] mt-1 italic leading-tight">${membros}</p>` : ''}
+        ${membros ? `<p class="text-slate-500 text-[11px] mt-1 italic leading-tight">${escapeHtml(membros)}</p>` : ''}
       </div>
 
       <div class="space-y-3">
@@ -1442,25 +1498,25 @@ function renderEvalCard(titulo, ra, grupo, lado, membros = "", serie = "") {
           <div class="flex justify-between items-center bg-slate-800/40 p-3 rounded-lg border border-slate-700/50">
             <label class="text-slate-300 text-xs font-medium w-1/2">${c.label}</label>
             <input type="number"
-              id="nota-${id}-${c.id}"
+              id="nota-${safeId}-${c.id}"
               step="0.1" min="0" max="${c.max}"
               placeholder="0.0"
-              oninput="calculateLiveMedia('${id}')"
-              class="eval-input-${id} w-20 bg-slate-950 border border-slate-600 rounded-lg text-center text-emerald-400 font-black text-lg p-2 outline-none focus:border-emerald-500">
+              oninput="calculateLiveMedia('${safeId}')"
+              class="eval-input-${safeId} w-20 bg-slate-950 border border-slate-600 rounded-lg text-center text-emerald-400 font-black text-lg p-2 outline-none focus:border-emerald-500">
           </div>
         `).join('')}
       </div>
 
       <div class="mt-5 space-y-3">
-        <textarea id="obs-${id}" placeholder="Observações e feedback pedagógico..."
+        <textarea id="obs-${safeId}" placeholder="Observações e feedback pedagógico..."
           class="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-white text-xs h-20 outline-none focus:border-blue-500 resize-none"></textarea>
 
         <div class="flex items-center justify-between bg-slate-800/60 p-3 rounded-xl border border-slate-700">
           <span class="text-white text-xs font-bold">Projeto Apto FETEC?</span>
-          <input type="checkbox" id="apto-${id}" class="w-5 h-5 accent-emerald-500 cursor-pointer">
+          <input type="checkbox" id="apto-${safeId}" class="w-5 h-5 accent-emerald-500 cursor-pointer">
         </div>
 
-        <button onclick="saveFetecEval('${ra}', '${grupo}', '${lado}', '${id}')"
+        <button data-action="save-fetec-eval" data-ra="${escapeHtml(ra ?? '')}" data-grupo="${escapeHtml(grupo ?? '')}" data-lado="${escapeHtml(lado ?? '')}" data-card-id="${safeId}"
           class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-4 rounded-xl transition-all shadow-lg shadow-emerald-900/20 text-sm uppercase tracking-widest">
           💾 Salvar Avaliação
         </button>
@@ -1962,10 +2018,13 @@ async function generateRanking() {
 
       if (!processado[key]) {
         let identificacao = "";
+        let identificacaoTexto = "";
 
         if (e.ra_aluno) {
           const aluno = allStudents.find(s => String(s.ra) === String(e.ra_aluno));
-          identificacao = aluno ? aluno.nome_aluno : `RA: ${e.ra_aluno}`;
+          const nomeRaw = aluno ? aluno.nome_aluno : `RA: ${e.ra_aluno}`;
+          identificacao = escapeHtml(nomeRaw);
+          identificacaoTexto = nomeRaw;
         } else {
           const alunosDaTurma = allStudents.filter(s =>
             s.sede === e.sede && s.serie === e.serie && s.nome_turma === e.nome_turma
@@ -1976,16 +2035,19 @@ async function generateRanking() {
             return String(assign.grupo) === String(e.grupo) && assign.lado === e.lado;
           }).map(s => s.nome_aluno).sort().join(', ');
 
+          const tituloGrupo = `Lado ${e.lado || '?'} - Grupo ${e.grupo || '?'}`;
           identificacao = `
             <div class="flex flex-col">
-              <span class="text-white font-bold uppercase tracking-tight">Lado ${e.lado || '?'} - Grupo ${e.grupo || '?'}</span>
-              <span class="text-[9px] text-slate-500 italic leading-tight">${integrantes || 'Nenhum aluno atribuído'}</span>
+              <span class="text-white font-bold uppercase tracking-tight">${escapeHtml(tituloGrupo)}</span>
+              <span class="text-[9px] text-slate-500 italic leading-tight">${escapeHtml(integrantes || 'Nenhum aluno atribuído')}</span>
             </div>`;
+          identificacaoTexto = integrantes ? `${tituloGrupo} - ${integrantes}` : tituloGrupo;
         }
 
         processado[key] = {
           key: key,
           nome: identificacao,
+          nomeTexto: identificacaoTexto,
           avaliacoes: [],
           turma: e.nome_turma,
           apto: false
@@ -2056,12 +2118,12 @@ function renderTabelaRanking(dados, titulo, bordaEstilo, textoEstilo) {
               <tr class="hover:bg-white/5 transition-colors">
                 <td class="p-3 text-center font-mono opacity-40">${idx + 1}º</td>
                 <td class="p-3">
-                  <button onclick="showEvaluationLog('${r.key}')" class="text-left group block">
+                  <button data-action="show-eval-log" data-key="${escapeHtml(r.key)}" class="text-left group block">
                     <div class="font-bold text-white uppercase group-hover:text-blue-400 transition-colors">${r.nome}</div>
                     <div class="text-[9px] text-blue-500 opacity-0 group-hover:opacity-100 transition-opacity">🔍 Clique para ver notas dos jurados</div>
                   </button>
                 </td>
-                <td class="p-3 text-center text-slate-400 italic font-medium">${r.turma}</td>
+                <td class="p-3 text-center text-slate-400 italic font-medium">${escapeHtml(r.turma)}</td>
                 <td class="p-3 text-right font-black text-sm ${textoEstilo}">${r.mediaFinal.toFixed(2)}</td>
               </tr>
             `).join('')}
@@ -2159,7 +2221,7 @@ async function showEvaluationLog(key) {
       return `
         <tr class="border-b border-slate-800/50 hover:bg-white/5 transition-colors">
           <td class="p-3">
-            <span class="font-bold text-blue-400 block">${ev.nome_professor}</span>
+            <span class="font-bold text-blue-400 block">${escapeHtml(ev.nome_professor)}</span>
             <span class="text-[9px] text-slate-500 uppercase tracking-tighter italic">Avaliador</span>
           </td>
           <td class="p-3">${detalhesNotas}</td>
@@ -2170,7 +2232,7 @@ async function showEvaluationLog(key) {
           </td>
           <td class="p-3">
             <p class="text-[11px] text-slate-400 italic leading-snug max-w-xs break-words">
-              ${ev.observacao || '<span class="opacity-20 text-[9px]">Nenhum comentário registrado.</span>'}
+              ${ev.observacao ? escapeHtml(ev.observacao) : '<span class="opacity-20 text-[9px]">Nenhum comentário registrado.</span>'}
             </p>
           </td>
           <td class="p-3 text-center">
@@ -2233,13 +2295,11 @@ function exportResultsToExcel() {
   }
 
   const excelData = window.lastRankingData.map((r, idx) => {
-    const div = document.createElement('div');
-    div.innerHTML = r.nome;
-    const nomeLimpo = div.textContent || div.innerText || r.nome;
+    const nomeLimpo = String(r.nomeTexto ?? r.nome ?? '').trim().replace(/\s+/g, ' ');
 
     return {
       "Classificação": (idx + 1) + "º",
-      "Equipe / Aluno": nomeLimpo.trim().replace(/\s+/g, ' '),
+      "Equipe / Aluno": nomeLimpo,
       "Turma": r.turma,
       "Média Final": parseFloat(r.mediaFinal.toFixed(2)),
       "Status FETEC": r.apto ? "SELECIONADO" : "Classificação Geral"
@@ -2284,7 +2344,7 @@ function openAdminProjectsModal() {
 
   const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
   document.getElementById('new-project-serie').innerHTML = '<option value="">Selecione a Série...</option>' +
-    series.map(s => `<option value="${s}">${s}</option>`).join('');
+    series.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
 
   document.getElementById('admin-projects-modal').classList.remove('hidden');
   renderAdminProjects();
@@ -2306,14 +2366,13 @@ function renderAdminProjects() {
 
   list.innerHTML = myProjects.sort((a, b) => new Date(a.created_at) - new Date(b.created_at)).map(p => {
     const isSelected = p.id === selectedAdminProjectId;
-    const safeName = String(p.nome_projeto || '').replace(/'/g, "\\'");
     return `
-      <div class="flex justify-between items-center p-3 rounded-lg border transition-all ${isSelected ? 'bg-blue-900/40 border-blue-500' : 'bg-slate-800 border-slate-700 hover:border-slate-500'} cursor-pointer" onclick="selectAdminProject('${p.id}', '${safeName}')">
+      <div class="flex justify-between items-center p-3 rounded-lg border transition-all ${isSelected ? 'bg-blue-900/40 border-blue-500' : 'bg-slate-800 border-slate-700 hover:border-slate-500'} cursor-pointer" data-action="select-admin-project" data-id="${escapeHtml(p.id)}" data-name="${escapeHtml(p.nome_projeto)}">
         <div class="flex flex-col truncate pr-2">
-          <span class="text-white text-sm font-medium">${p.nome_projeto}</span>
-          <span class="text-slate-500 text-[10px] uppercase tracking-wider">${p.serie || 'Série não definida'}</span>
+          <span class="text-white text-sm font-medium">${escapeHtml(p.nome_projeto)}</span>
+          <span class="text-slate-500 text-[10px] uppercase tracking-wider">${escapeHtml(p.serie || 'Série não definida')}</span>
         </div>
-        <button onclick="event.stopPropagation(); deleteProject('${p.id}')" class="text-red-400 hover:text-red-300 px-2">🗑️</button>
+        <button data-action="delete-admin-project" data-id="${escapeHtml(p.id)}" class="text-red-400 hover:text-red-300 px-2">🗑️</button>
       </div>`;
   }).join('');
 }
@@ -2347,10 +2406,10 @@ function renderAdminStages() {
   list.innerHTML = myStages.map(s => `
     <div class="flex justify-between items-center p-3 rounded-lg bg-slate-800 border border-slate-700 hover:border-emerald-500/50 transition-colors">
       <div class="flex items-center gap-3">
-        <span class="bg-emerald-900/50 text-emerald-400 font-black w-6 h-6 rounded flex items-center justify-center text-xs">${s.ordem}</span>
-        <span class="text-white text-sm">${s.nome_etapa}</span>
+        <span class="bg-emerald-900/50 text-emerald-400 font-black w-6 h-6 rounded flex items-center justify-center text-xs">${escapeHtml(s.ordem)}</span>
+        <span class="text-white text-sm">${escapeHtml(s.nome_etapa)}</span>
       </div>
-      <button onclick="deleteStage('${s.id}')" class="text-red-400 hover:text-red-300 px-2">✕</button>
+      <button data-action="delete-admin-stage" data-id="${escapeHtml(s.id)}" class="text-red-400 hover:text-red-300 px-2">✕</button>
     </div>`).join('');
 }
 
@@ -2495,8 +2554,8 @@ function populateTrackingInitialFilters() {
   const sedes = [...new Set(allStudents.map(s => s.sede))].filter(Boolean).sort();
   const series = [...new Set(allStudents.map(s => s.serie))].filter(Boolean).sort();
 
-  document.getElementById('trk-sede').innerHTML = sedes.map(s => `<option value="${s}">${s}</option>`).join('');
-  document.getElementById('trk-serie').innerHTML = series.map(s => `<option value="${s}">${s}</option>`).join('');
+  document.getElementById('trk-sede').innerHTML = sedes.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+  document.getElementById('trk-serie').innerHTML = series.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
 
   updateTrackingFilters();
 }
@@ -2510,7 +2569,7 @@ function updateTrackingFilters() {
 
   const selectTurma = document.getElementById('trk-turma');
   const turmaAnterior = selectTurma.value;
-  selectTurma.innerHTML = turmas.map(t => `<option value="${t}">${t}</option>`).join('');
+  selectTurma.innerHTML = turmas.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
   if (turmas.includes(turmaAnterior)) selectTurma.value = turmaAnterior;
 
   const projSelect = document.getElementById('trk-projeto');
@@ -2523,7 +2582,7 @@ function updateTrackingFilters() {
     projSelect.disabled = false;
     projSelect.innerHTML = projetosDaSerie
       .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
-      .map(p => `<option value="${p.id}">${p.nome_projeto}</option>`).join('');
+      .map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.nome_projeto)}</option>`).join('');
   }
 
   applyTrackingList();
@@ -2543,7 +2602,7 @@ function applyTrackingList() {
     cont.innerHTML = `
       <div class="col-span-full text-center py-20 bg-slate-900/50 rounded-2xl border border-dashed border-slate-700">
         <p class="text-white font-bold text-lg">Sem Projetos Ativos</p>
-        <p class="text-slate-500 text-sm mt-2">Peça ao Administrador para cadastrar um projeto para o <b class="text-purple-400">${serie}</b> na Engrenagem ⚙️ Projetos.</p>
+        <p class="text-slate-500 text-sm mt-2">Peça ao Administrador para cadastrar um projeto para o <b class="text-purple-400">${escapeHtml(serie)}</b> na Engrenagem ⚙️ Projetos.</p>
       </div>`;
     return;
   }
@@ -2590,10 +2649,10 @@ function renderTrackingCard(lado, grupo, integrantes, projetoId, etapas, etapaAt
 
   const etapasHtml = etapas.map((etapa, idx) => {
     const isCompleted = idx <= etapaEncontradaIndex;
-    let targetEtapaId = `'${etapa.id}'`;
+    let targetEtapaId = etapa.id;
 
     if (etapa.id === etapaAtualId) {
-      targetEtapaId = idx > 0 ? `'${etapas[idx - 1].id}'` : null;
+      targetEtapaId = idx > 0 ? etapas[idx - 1].id : '';
     }
 
     const bolinhaClass = isCompleted
@@ -2605,12 +2664,12 @@ function renderTrackingCard(lado, grupo, integrantes, projetoId, etapas, etapaAt
       : "";
 
     return `
-      <div class="flex flex-col items-center relative flex-1 group cursor-pointer" onclick="saveTeamProgress('${lado}', ${grupo}, '${projetoId}', ${targetEtapaId})">
+      <div class="flex flex-col items-center relative flex-1 group cursor-pointer" data-action="save-team-progress" data-lado="${escapeHtml(lado)}" data-grupo="${escapeHtml(grupo)}" data-projeto-id="${escapeHtml(projetoId)}" data-etapa-id="${escapeHtml(targetEtapaId)}">
         <div class="w-8 h-8 rounded-full border-2 flex items-center justify-center text-xs font-black z-10 transition-all duration-300 ${bolinhaClass}">
-          ${isCompleted ? '✓' : etapa.ordem}
+          ${isCompleted ? '✓' : escapeHtml(etapa.ordem)}
         </div>
         <div class="text-[9px] text-center mt-2 font-medium ${isCompleted ? 'text-purple-300 font-bold' : 'text-slate-500 group-hover:text-slate-300'} break-words px-1 leading-tight">
-          ${etapa.nome_etapa}
+          ${escapeHtml(etapa.nome_etapa)}
         </div>
         ${idx < etapas.length - 1 ? `<div class="absolute top-4 left-1/2 w-full h-[2px] -z-0 transition-colors ${linhaClass}"></div>` : ''}
       </div>`;
@@ -2620,8 +2679,8 @@ function renderTrackingCard(lado, grupo, integrantes, projetoId, etapas, etapaAt
     <div class="bg-slate-900 p-5 rounded-2xl border border-slate-700 hover:border-purple-500/50 transition-all shadow-lg flex flex-col h-full relative overflow-hidden">
       ${etapaEncontradaIndex === etapas.length - 1 && etapas.length > 0 ? '<div class="absolute top-0 right-0 bg-purple-600 text-[9px] font-black px-3 py-1 rounded-bl-lg">CONCLUÍDO 🏆</div>' : ''}
       <div class="flex flex-col border-b border-slate-800 pb-3 mb-5 pr-8">
-        <h3 class="text-white font-black text-xl leading-none">LADO ${lado} - GRUPO ${grupo}</h3>
-        <p class="text-slate-500 text-[10px] mt-1 italic leading-tight line-clamp-2" title="${integrantes}">${integrantes}</p>
+        <h3 class="text-white font-black text-xl leading-none">LADO ${escapeHtml(lado)} - GRUPO ${escapeHtml(grupo)}</h3>
+        <p class="text-slate-500 text-[10px] mt-1 italic leading-tight line-clamp-2" title="${escapeHtml(integrantes)}">${escapeHtml(integrantes)}</p>
       </div>
       <div class="flex justify-between items-start w-full mt-auto pt-2">
         ${etapas.length > 0 ? etapasHtml : '<p class="text-xs text-slate-500 italic w-full text-center bg-slate-800/50 p-2 rounded">O admin ainda não inseriu as etapas deste projeto.</p>'}
@@ -2695,28 +2754,8 @@ function showToast(m, t) {
   setTimeout(() => toast.remove(), 3000);
 }
 
-async function debugSupabase() {
-  console.log("🔍 1. Buscando dados BRUTOS direto da tabela lab_assignments...");
-  const { data, error } = await _supabase.from('lab_assignments').select('*');
-
-  if (error) {
-    console.error("❌ ERRO AO LER SUPABASE:", error.message);
-  } else {
-    console.log("✅ DADOS NO SUPABASE:");
-    console.table(data);
-  }
-
-  console.log("🧠 2. Estado atual:", {
-    currentLab,
-    currentUser,
-    isFetecActive,
-    totalAssignments: allAssignments.length,
-    mapSize: assignmentsMap.size
-  });
-  console.log("👥 3. IDs dos alunos selecionados no Modal:", Array.from(selectedStudentsForAssign));
-}
-
 window.onload = async () => {
+  initDelegatedEvents();
   try {
     const [, sessionResult] = await Promise.all([
       loadSystemConfig(),
